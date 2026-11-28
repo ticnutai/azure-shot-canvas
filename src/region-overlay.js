@@ -763,7 +763,7 @@
       // The end of a line: an arrow along the line (it is pulled longer or shorter there), never a hand.
       document.body.style.cursor = shapeHandle ? CURSORS[shapeHandle] || (shapeEdit.isLine(activeShape) ? cursorLook.lineEnd(activeShape.from, activeShape.to) : 'move')
         : handle ? CURSORS[handle]
-          : activeShape && tool !== 'move' && shapeEdit.shapeAt([activeShape], pointer) ? 'move'
+          : tool !== 'move' && ((activeShape && shapeEdit.shapeAt([activeShape], pointer)) || (inside(pointer, selected) && shapeEdit.grabbableAt(shapes, pointer))) ? 'move'
             : tool === 'move' && inside(pointer, selected) ? (shapes.length && !shapeEdit.shapeAt(shapes, pointer) ? 'default' : 'move')
               : tool === 'text' ? 'text' : baseCursor();
       root.dataset.pointerCursor = document.body.style.cursor.startsWith('url(') ? 'picture' : document.body.style.cursor;
@@ -789,8 +789,12 @@
       commitText();
       const shapeHandle = activeShape && shapeEdit.handleAt(activeShape, pointer);
       if (shapeHandle) return startShapeChange(shapeHandle, pointer);
-      // הסימון שנבחר (למשל זה שצויר הרגע) נגרר מכל כלי, ולא רק בכלי ההזזה
-      if (activeShape && tool !== 'move' && shapeEdit.shapeAt([activeShape], pointer)) return startShapeChange('move', pointer);
+      // A press on a drawn mark grabs it from any tool (not only the move tool): the chosen one anywhere on it, any
+      // other on its line or outline.
+      if (tool !== 'move') {
+        const grab = activeShape && shapeEdit.shapeAt([activeShape], pointer) ? activeShape : inside(pointer, selected) && shapeEdit.grabbableAt(shapes, pointer);
+        if (grab) { if (grab !== activeShape) chooseShape(grab); return startShapeChange('move', pointer); }
+      }
       const handle = handleAt(pointer);
       if (handle) { adjusting = { kind: handle, start: pointer, rect: { ...selected } }; pressBegan('ידית של האזור'); return; }
       if (tool === 'move') {

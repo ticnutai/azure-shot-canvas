@@ -63,6 +63,25 @@
     return best;
   }
 
+  // Marks a press grabs from any drawing tool: lines, arrows, pen strokes, text and numbers anywhere on them; a box or
+  // a circle only on its outline (inside it a new mark is drawn). Areas (blur, erase, highlighter) only with the move tool.
+  const AREAS = new Set(['blur', 'erase', 'highlight']);
+  function isOnOutline(shape, point) {
+    if (shape.type !== 'rect' && shape.type !== 'ellipse') return isOn(shape, point);
+    const { x, y, width, height } = boundsOf(shape);
+    if (shape.type === 'rect') {
+      const inX = point.x >= x - REACH && point.x <= x + width + REACH;
+      const inY = point.y >= y - REACH && point.y <= y + height + REACH;
+      return (inX && (Math.abs(point.y - y) <= REACH || Math.abs(point.y - (y + height)) <= REACH))
+        || (inY && (Math.abs(point.x - x) <= REACH || Math.abs(point.x - (x + width)) <= REACH));
+    }
+    const rx = Math.max(1, width / 2);
+    const ry = Math.max(1, height / 2);
+    const ratio = Math.hypot((point.x - (x + rx)) / rx, (point.y - (y + ry)) / ry);
+    return Math.abs(ratio - 1) * Math.min(rx, ry) <= REACH;
+  }
+  const grabbableAt = (shapes, point) => shapeAt(shapes.filter((shape) => !AREAS.has(shape.type) && isOnOutline(shape, point)), point);
+
   const clone = (value) => JSON.parse(JSON.stringify(value));
 
   // The fields of a mark moved by (dx, dy), held so that it stays inside the area.
@@ -96,7 +115,7 @@
     return { from: { x: left, y: top }, to: { x: right, y: bottom } };
   }
 
-  const api = { boundsOf, clone, handleAt, handlesOf, isLine, moveShape, resizeShape, shapeAt };
+  const api = { boundsOf, clone, grabbableAt, handleAt, handlesOf, isLine, moveShape, resizeShape, shapeAt };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AurumShapeEdit = api;
 })(typeof window !== 'undefined' ? window : globalThis);

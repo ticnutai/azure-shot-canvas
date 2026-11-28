@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { boundsOf, handleAt, handlesOf, moveShape, resizeShape, shapeAt } = require('../src/region-shape-edit.js');
+const { boundsOf, grabbableAt, handleAt, handlesOf, moveShape, resizeShape, shapeAt } = require('../src/region-shape-edit.js');
 
 const box = (x, y, right, bottom, type = 'rect') => ({ type, color: '#f13c50', from: { x, y }, to: { x: right, y: bottom } });
 const AREA = { x: 0, y: 0, width: 1000, height: 800 };
@@ -77,4 +77,20 @@ test('a mark moves, and stays inside the area', () => {
   assert.deepEqual(boundsOf({ ...base, ...moveShape(base, 5000, 5000, AREA) }), { x: 900, y: 700, width: 100, height: 100 });
   assert.deepEqual(moveShape({ type: 'number', from: { x: 100, y: 100 } }, 10, 10, AREA), { from: { x: 110, y: 110 } });
   assert.deepEqual(moveShape({ type: 'pen', points: [{ x: 100, y: 100 }] }, 10, 0, AREA), { points: [{ x: 110, y: 100 }] });
+});
+
+test('a press with a drawing tool grabs a mark on its line or outline, but draws inside an empty box and over areas', () => {
+  const frame = box(100, 100, 400, 300);
+  const ring = box(500, 100, 700, 300, 'ellipse');
+  const arrow = box(50, 500, 300, 600, 'arrow');
+  const blur = box(600, 500, 800, 700, 'blur');
+  const shapes = [frame, ring, arrow, blur];
+  assert.equal(grabbableAt(shapes, { x: 105, y: 200 }), frame);
+  assert.equal(grabbableAt(shapes, { x: 250, y: 296 }), frame);
+  assert.equal(grabbableAt(shapes, { x: 250, y: 200 }), null);
+  assert.equal(grabbableAt(shapes, { x: 600, y: 104 }), ring);
+  assert.equal(grabbableAt(shapes, { x: 600, y: 200 }), null);
+  assert.equal(grabbableAt(shapes, { x: 175, y: 552 }), arrow);
+  assert.equal(grabbableAt(shapes, { x: 700, y: 600 }), null);
+  assert.equal(grabbableAt([{ type: 'number', from: { x: 40, y: 40 }, number: 1 }], { x: 45, y: 38 })?.type, 'number');
 });

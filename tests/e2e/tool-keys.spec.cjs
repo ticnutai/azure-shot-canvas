@@ -149,7 +149,8 @@ test.describe.serial('the tools\' keys on the frozen screen', () => {
     await drag(320, 450, 620, 450);
     expect((await active())[0]).toBe('darrow');
     await press('KeyH');
-    await drag(330, 260, 520, 290);
+    // (away from the circle's outline: a press there grabs the circle)
+    await drag(450, 260, 600, 290);
     expect((await active())[0]).toBe('highlight');
     await escape();
     await escape();

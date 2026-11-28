@@ -162,4 +162,51 @@ test.describe.serial('frozen-screen marks stay editable in the editor', () => {
     expect((await page.evaluate(() => window.aurumEditor.objects().find((item) => item.toolType === 'text'))).fontSize).toBeGreaterThan(sizeBefore);
     expect(runtimeErrors).toEqual([]);
   });
+  test('with a drawing tool chosen, a press on an earlier item grabs and moves it; inside an empty box a new one is drawn', async () => {
+    const objects = () => page.evaluate(() => window.aurumEditor.objects());
+    await page.keyboard.press('Escape');
+    await page.locator('[data-editor-tool="arrow"]').evaluate((button) => button.click());
+    const before = await objects();
+    const ellipse = before.find((item) => item.toolType === 'ellipse');
+    const edge = await page.evaluate(({ left, top, ry }) => window.aurumEditor.sceneToClient(left + 2, top + ry), ellipse);
+    await page.mouse.move(edge.x, edge.y);
+    await page.mouse.down();
+    await page.mouse.move(edge.x + 25, edge.y - 10, { steps: 5 });
+    await page.mouse.move(edge.x + 50, edge.y - 20, { steps: 5 });
+    await page.mouse.up();
+    const after = await objects();
+    expect(after.length).toBe(before.length);
+    const moved = after.find((item) => item.toolType === 'ellipse');
+    expect(moved.left).toBeGreaterThan(ellipse.left + 20);
+    // The arrow tool is still the chosen one: a drag on empty picture draws a new arrow.
+    expect(await page.evaluate(() => window.aurumEditor.stats().tool)).toBe('arrow');
+    const rect = after.find((item) => item.toolType === 'rect');
+    await page.locator('[data-editor-tool="rect"]').evaluate((button) => button.click());
+    const inside = await page.evaluate(({ left, top, width, height }) => [window.aurumEditor.sceneToClient(left + width * 0.3, top + height * 0.3), window.aurumEditor.sceneToClient(left + width * 0.7, top + height * 0.7)], rect);
+    await page.mouse.move(inside[0].x, inside[0].y);
+    await page.mouse.down();
+    await page.mouse.move(inside[1].x, inside[1].y, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(async () => (await objects()).length).toBe(before.length + 1);
+    expect(runtimeErrors).toEqual([]);
+  });
+
+  test('frozen screen: with the arrow tool chosen, a press on a box outline grabs and moves the box', async () => {
+    const overlay = await openFrozen();
+    await drag(overlay, { x: 100, y: 100 }, { x: 600, y: 400 });
+    await expect(overlay.locator('#toolbar')).toBeVisible();
+    await overlay.locator('[data-tool="rect"]').evaluate((button) => button.click());
+    await drag(overlay, { x: 150, y: 150 }, { x: 300, y: 250 });
+    await overlay.locator('[data-tool="arrow"]').evaluate((button) => button.click());
+    await drag(overlay, { x: 350, y: 300 }, { x: 500, y: 200 });
+    const arrowBounds = await overlay.evaluate(() => document.documentElement.dataset.activeBounds);
+    // Inside the empty box a new arrow is drawn; on the box's outline the box is grabbed.
+    await drag(overlay, { x: 151, y: 200 }, { x: 181, y: 220 });
+    await expect.poll(() => overlay.evaluate(() => document.documentElement.dataset.activeBounds)).not.toBe(arrowBounds);
+    const bounds = (await overlay.evaluate(() => document.documentElement.dataset.activeBounds)).split(',').map(Number);
+    expect(bounds[0]).toBeGreaterThan(170);
+    expect(bounds[2]).toBeGreaterThan(140);
+    await overlay.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await overlay.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  });
 });

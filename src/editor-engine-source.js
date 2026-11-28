@@ -7,6 +7,8 @@ import smartErase from './smart-erase.js';
 // Lock flags are listed so a spotlight stays fixed in place after undo/redo restores it from JSON.
 const CUSTOM_PROPERTIES = ['dataRole', 'toolType', 'secureRedaction', 'lockMovementX', 'lockMovementY', 'lockScalingX', 'lockScalingY', 'lockRotation', 'hasControls'];
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+// Items that cover an area: a press with a drawing tool draws over them (they are chosen with the choosing tool).
+const AREA_TOOLS = new Set(['spotlight', 'blur', 'pixelate', 'redact', 'magnify', 'highlight']);
 
 function loadDomImage(dataUrl) {
   return new Promise((resolve, reject) => {
@@ -112,6 +114,7 @@ class AurumImageEditorEngine {
       this.brushPoints = null;
       this.eraseStroke(points, this.canvas.freeDrawingBrush?.width || 24).catch(() => {});
     });
+    this.canvas.on('mouse:down:before', (event) => this.grabUnderPointer(event));
     this.canvas.on('mouse:down', (event) => this.pointerDown(event));
     this.canvas.on('mouse:move', (event) => this.pointerMove(event));
     this.canvas.on('mouse:up', (event) => this.pointerUp(event));
@@ -350,7 +353,64 @@ class AurumImageEditorEngine {
     return { stroke: this.style.stroke, fill: this.style.fill, strokeWidth: this.style.strokeWidth, opacity: this.style.opacity, objectCaching: false, ...extra };
   }
 
+  // An item drawn earlier, under the pointer, that a press grabs from any drawing tool (it is not drawn over): found by
+  // its painted pixels, so the inside of an empty box or circle is still free to draw in. Areas (dimming, blur,
+  // blackout, magnifier, pictures) are grabbed only with the choosing tool.
+  markUnder(event) {
+    if (!event?.e) return null;
+    const active = this.canvas.getActiveObject();
+    const viewport = this.canvas.getViewportPoint(event.e);
+    if (active && !active.isEditing && active.findControl?.(viewport)) return active;
+    const point = this.scenePoint(event);
+    const reach = Math.max(3, Math.min(30, Math.round(8 / (this.zoom || 1))));
+    const previous = this.canvas.targetFindTolerance;
+    if (previous !== reach) this.canvas.setTargetFindTolerance(reach);
+    try {
+      const objects = this.canvas.getObjects();
+      for (let index = objects.length - 1; index >= 0; index -= 1) {
+        const object = objects[index];
+        if (object === this.backgroundObject || object === this.polygonPreview || !object.selectable || !object.visible) continue;
+        if (AREA_TOOLS.has(object.toolType) || object.secureRedaction || (object instanceof FabricImage)) continue;
+        const box = object.getBoundingRect();
+        if (point.x < box.left - reach || point.y < box.top - reach || point.x > box.left + box.width + reach || point.y > box.top + box.height + reach) continue;
+        if (!this.canvas.isTargetTransparent(object, viewport.x, viewport.y)) return object;
+      }
+    } finally {
+      if (previous !== reach) this.canvas.setTargetFindTolerance(previous || 0);
+    }
+    return null;
+  }
+
+  // Pressing on an earlier item with a drawing tool: for this one press the editor behaves as the choosing tool on
+  // that item alone (moved by dragging, stretched by its handles); on release the tool is as it was.
+  grabUnderPointer(event) {
+    if (this.grab || this.drawing || this.brushPoints || ['select', 'pan'].includes(this.tool) || this.polygonPoints.length || event.e?.button) return;
+    const target = this.markUnder(event);
+    // For checks: what the last press with a drawing tool grabbed.
+    if (typeof document !== 'undefined') document.documentElement.dataset.editorGrab = target?.toolType || 'none';
+    if (!target) return;
+    const others = this.canvas.getObjects().filter((object) => object !== target && object.evented !== false);
+    others.forEach((object) => { object.evented = false; });
+    this.grab = { target, others };
+    this.canvas.isDrawingMode = false;
+    this.canvas.skipTargetFind = false;
+    this.canvas.selection = false;
+    // The drawing library has already looked for an item under this press (with finding switched off): look again.
+    this.canvas._cacheTransformEventData?.(event.e);
+  }
+
+  releaseGrab() {
+    if (!this.grab) return false;
+    this.grab.others.forEach((object) => { object.evented = true; });
+    this.grab = null;
+    this.canvas.isDrawingMode = ['pen', 'highlighter', 'erase-brush'].includes(this.tool);
+    this.canvas.selection = this.tool === 'select';
+    this.canvas.skipTargetFind = this.tool !== 'select';
+    return true;
+  }
+
   pointerDown(event) {
+    if (this.grab) return;
     if (this.tool === 'erase-brush') { this.brushPoints = [this.scenePoint(event)]; return; }
     if (this.canvas.isDrawingMode || this.tool === 'select') return;
     const point = this.scenePoint(event);
@@ -373,6 +433,12 @@ class AurumImageEditorEngine {
 
   pointerMove(event) {
     if (this.brushPoints && this.tool === 'erase-brush') { this.brushPoints.push(this.scenePoint(event)); return; }
+    // Over an earlier item with a drawing tool: the moving cursor says a press will grab it.
+    if (!this.drawing && !this.grab && !['select', 'pan'].includes(this.tool) && !event.e?.buttons) {
+      const over = Boolean(this.markUnder(event));
+      if (over !== Boolean(this.hoveringMark)) this.hoveringMark = over;
+      if (over) this.canvas.upperCanvasEl.style.cursor = 'move';
+    }
     if (!this.drawing) return;
     const { start, object } = this.drawing;
     const point = this.constrainPoint(start, this.scenePoint(event), event.e?.shiftKey, object instanceof Line);
@@ -406,6 +472,7 @@ class AurumImageEditorEngine {
   }
 
   async pointerUp(event) {
+    if (this.releaseGrab()) return;
     // The erasing brush keeps its own history step (see eraseArea).
     if (this.tool === 'erase-brush') return;
     if (this.canvas.isDrawingMode) {
