@@ -118,4 +118,48 @@ test.describe.serial('frozen-screen marks stay editable in the editor', () => {
     expect(moved.top).toBeGreaterThan(rect.top + 10);
     expect(runtimeErrors).toEqual([]);
   });
+
+  test('the chosen item has a bar floating next to it: colour, thickness, duplicate and delete', async () => {
+    const bar = page.locator('#editor-float-bar');
+    // Still chosen after the drag: the bar is right by the box.
+    await expect(bar).toBeVisible();
+    const box = await page.evaluate(() => {
+      const object = window.aurumEditor.objects().find((item) => item.toolType === 'rect');
+      const a = window.aurumEditor.sceneToClient(object.left, object.top);
+      const b = window.aurumEditor.sceneToClient(object.left + object.width, object.top + object.height);
+      return { left: a.x, top: a.y, right: b.x, bottom: b.y };
+    });
+    const barBox = await bar.boundingBox();
+    const near = barBox.y + barBox.height <= box.top + 2 || barBox.y >= box.bottom - 2 || barBox.y >= box.top;
+    expect(near).toBe(true);
+    expect(Math.abs((barBox.x + barBox.width / 2) - (box.left + box.right) / 2)).toBeLessThan(Math.max(80, barBox.width));
+
+    const rectOf = () => page.evaluate(() => window.aurumEditor.objects().find((item) => item.toolType === 'rect'));
+    const widthBefore = (await rectOf()).strokeWidth;
+    await bar.locator('[data-float-color="#2f80ed"]').click();
+    expect((await rectOf()).stroke).toBe('#2f80ed');
+    await expect(bar.locator('[data-float-color="#2f80ed"]')).toHaveClass(/active/);
+    await bar.locator('[data-float-size="1"]').click();
+    await bar.locator('[data-float-size="1"]').click();
+    expect((await rectOf()).strokeWidth).toBeGreaterThan(widthBefore);
+    await expect(bar.locator('[data-float-value]')).toHaveText(String(Math.round((await rectOf()).strokeWidth)));
+    if (process.env.MARKS_DUMP_DIR) await page.screenshot({ path: path.join(process.env.MARKS_DUMP_DIR, 'float-bar.png') });
+
+    await bar.locator('[data-float-action="duplicate"]').click();
+    await expect.poll(() => page.evaluate(() => window.aurumEditor.stats().objects)).toBe(8);
+    await bar.locator('[data-float-action="delete"]').click();
+    await expect.poll(() => page.evaluate(() => window.aurumEditor.stats().objects)).toBe(7);
+    await expect(bar).toBeHidden();
+
+    // Choosing the text shows text size instead of thickness, and + makes the letters bigger.
+    const text = await page.evaluate(() => window.aurumEditor.objects().find((item) => item.toolType === 'text'));
+    const point = await page.evaluate(({ left, top, width, height }) => window.aurumEditor.sceneToClient(left + width / 2, top + height / 2), text);
+    await page.mouse.click(point.x, point.y);
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveAttribute('data-kind', 'text');
+    const sizeBefore = text.fontSize;
+    await bar.locator('[data-float-size="1"]').click();
+    expect((await page.evaluate(() => window.aurumEditor.objects().find((item) => item.toolType === 'text'))).fontSize).toBeGreaterThan(sizeBefore);
+    expect(runtimeErrors).toEqual([]);
+  });
 });

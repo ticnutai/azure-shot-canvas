@@ -135,8 +135,10 @@
         if (!selection) return;
         if (selection.stroke && /^#[0-9a-f]{6}$/i.test(selection.stroke)) $('#editor-stroke').value = selection.stroke;
         $('#editor-width').value = selection.strokeWidth || 6;
+        $('#editor-width-output').textContent = String(Math.round(selection.strokeWidth || 6));
         $('#editor-opacity').value = Math.round((selection.opacity ?? 1) * 100);
-        if (selection.fontSize) $('#editor-font-size').value = selection.fontSize;
+        $('#editor-opacity-output').textContent = `${Math.round((selection.opacity ?? 1) * 100)}%`;
+        if (selection.fontSize) { $('#editor-font-size').value = selection.fontSize; $('#editor-font-output').textContent = String(Math.round(selection.fontSize)); }
         if (selection.fontFamily && [...$('#editor-font').options].some((option) => option.value === selection.fontFamily)) $('#editor-font').value = selection.fontFamily;
         if (selection.fontFamily) $('#editor-bold').checked = isBold(selection.fontWeight);
         if (selection.text !== undefined) $('#editor-text').value = selection.text;
@@ -145,6 +147,8 @@
     });
     engine.setStyle({ fontFamily: textChoice.font, fontWeight: textChoice.bold ? 'bold' : 'normal' });
     engine.setViewportSize(...fitSpace());
+    // The bar that floats next to the chosen item (colours, thickness, duplicate, delete).
+    window.aurumEditorFloat?.attach(engine);
   };
 
   // The picture being loaded into the editor (null when none is).
@@ -206,6 +210,7 @@
   function closeEditor(force = false) {
     if (dirty && !force && !confirm('יש שינויים שטרם נשמרו. לסגור את העורך?')) return;
     shell.classList.add('hidden');
+    window.aurumEditorFloat?.hide();
     shell.dataset.editorReady = 'false';
     document.documentElement.dataset.editorOpen = 'false';
     const content = document.querySelector('.content-shell');
