@@ -287,5 +287,24 @@
     return new Uint8Array(await blob.arrayBuffer());
   }
 
-  window.AurumMarkup = { COLORS, LINE_TYPES, STROKED, boundsOf, drawShape, inOrder, isMeaningful, renderSelection, settled, textSize };
+  // Marks the editor can rebuild as its own items (moved, resized, recoloured later). Blur and erase change the
+  // picture itself and stay part of it.
+  const EDITABLE = new Set(['arrow', 'darrow', 'line', 'rect', 'ellipse', 'highlight', 'pen', 'text', 'number']);
+  // The editable marks in the saved picture's pixels (scale: picture pixels per screen point).
+  function editableMarks(shapes, scale, pixels) {
+    const at = (point) => ({ x: point.x * scale - pixels.x, y: point.y * scale - pixels.y });
+    return shapes.filter((shape) => EDITABLE.has(shape.type) && isMeaningful(shape)).map((shape) => {
+      const mark = { type: shape.type, color: shape.color, width: widthOf(shape) * scale, scale };
+      if (shape.type === 'pen') mark.points = shape.points.map(at);
+      else {
+        mark.from = at(shape.from);
+        if (shape.to) mark.to = at(shape.to);
+      }
+      if (shape.type === 'text') Object.assign(mark, { text: shape.text, font: shape.font || 'Segoe UI', bold: shape.bold !== false, textWidth: textSize(shape).width * scale });
+      if (shape.type === 'number') mark.number = shape.number;
+      return mark;
+    });
+  }
+
+  window.AurumMarkup = { COLORS, EDITABLE, LINE_TYPES, STROKED, boundsOf, drawShape, editableMarks, inOrder, isMeaningful, renderSelection, settled, textSize };
 })();

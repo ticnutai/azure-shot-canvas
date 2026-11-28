@@ -691,8 +691,8 @@ async function showCapturePreview(filePath) {
 // 'record' (the area to record — the studio then records it).
 let lastPickedColor = null;
 // Hands a captured picture to the studio window to be finished and saved (or saves it here when the window is gone).
-async function deliverCapture({ png, width, height, after = 'save', title = '', afterAction = null }) {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('capture:external-image', { bytes: png, width, height, after, afterAction, title: quickbarPreferences.autoName ? title : '' });
+async function deliverCapture({ png, width, height, after = 'save', title = '', afterAction = null, editable = null }) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('capture:external-image', { bytes: png, width, height, after, afterAction, title: quickbarPreferences.autoName ? title : '', editable });
   else {
     const filePath = captureFilePath(await ensureOutputDirectory(), 'screenshot', 'png', new Date(), quickbarPreferences.autoName ? title : null);
     await fs.writeFile(filePath, png);
@@ -739,7 +739,7 @@ async function runRegionCapture(mode = 'pick', { purpose = 'capture', afterOverr
     // Copy at once (the clipboard has the picture even while the studio is still saving it).
     if (!noClipboard && (result.after === 'copy' || quickbarPreferences.autoCopy)) await clip.writeImage(result.png);
     // The action after saving: chosen for this very capture, else the one of this kind of shortcut (an extra), else the general one.
-    await deliverCapture({ png: result.png, width: result.width, height: result.height, after: result.after || 'save', title: result.title || '', afterAction: afterOverride || afterActionFor(scrolled ? 'scroll' : 'region') });
+    await deliverCapture({ png: result.png, width: result.width, height: result.height, after: result.after || 'save', title: result.title || '', afterAction: afterOverride || afterActionFor(scrolled ? 'scroll' : 'region'), editable: scrolled ? null : result.editable || null });
     return { captured: true, width: result.width, height: result.height, after: result.after || 'save', marks: result.marks || 0 };
   } catch (error) {
     notify('צילום האזור נכשל', error.message);
@@ -2093,6 +2093,18 @@ function registerIpc() {
     const project = { ...payload.project, sourcePath: targetPath, outputPath: targetPath, savedAt: new Date().toISOString() };
     await fs.writeFile(projectPathFor(targetPath), JSON.stringify(project, null, 2), 'utf8');
     return { path: targetPath, projectPath: projectPathFor(targetPath), name: path.basename(targetPath), copied: targetPath !== sourcePath };
+  });
+  // Marks drawn on the frozen screen, kept with the capture as its edit project: the editor opens them as items that
+  // can still be moved, resized and recoloured. Never replaces a project the editor itself saved.
+  ipcMain.handle('editor:attach-marks', async (_event, filePath, payload) => {
+    const sourcePath = assertEditableImagePath(filePath, await ensureOutputDirectory());
+    const background = String(payload?.backgroundDataUrl || '');
+    const marks = Array.isArray(payload?.quickMarks) ? payload.quickMarks.slice(0, 500) : [];
+    if (!background.startsWith('data:image/png;base64,') || !marks.length) return { attached: false };
+    if (await readJson(projectPathFor(sourcePath))) return { attached: false };
+    const project = { schemaVersion: 1, sourcePath, outputPath: sourcePath, width: Number(payload.width) || 0, height: Number(payload.height) || 0, objects: [], quickMarks: marks, backgroundDataUrl: background, savedAt: new Date().toISOString() };
+    await fs.writeFile(projectPathFor(sourcePath), JSON.stringify(project), 'utf8');
+    return { attached: true };
   });
   ipcMain.handle('editor:copy-image', async (_event, dataUrl) => {
     const image = nativeImage.createFromDataURL(dataUrl);

@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld('screenStudio', {
   onOpenEditor: (callback) => ipcRenderer.on('app:open-editor', (_event, filePath) => callback(filePath)),
   onLibraryChanged: (callback) => ipcRenderer.on('app:library-changed', () => callback()),
   onExternalImage: (callback) => ipcRenderer.on('capture:external-image', (_event, payload) => callback(payload)),
+  attachEditorMarks: (filePath, project) => ipcRenderer.invoke('editor:attach-marks', filePath, project),
   onToast: (callback) => ipcRenderer.on('app:toast', (_event, text) => callback(text)),
   getFeatures: () => ipcRenderer.invoke('features:get'),
   onShortcutsChanged: (callback) => ipcRenderer.on('app:shortcuts-changed', (_event, result) => callback(result)),

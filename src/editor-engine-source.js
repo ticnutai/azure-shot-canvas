@@ -156,9 +156,68 @@ class AurumImageEditorEngine {
       const objects = await util.enlivenObjects(project.objects);
       this.canvas.add(...objects);
     }
+    if (project?.quickMarks?.length) {
+      const objects = this.quickMarkObjects(project.quickMarks);
+      if (objects.length) this.canvas.add(...objects);
+    }
     this.canvas.renderAll();
     this.fitToViewport();
     this.pushHistory(true);
+  }
+
+  // Marks drawn on the frozen screen (kept with the capture in the picture's pixels), rebuilt as the editor's own
+  // items so they can be chosen, moved, stretched and recoloured like anything drawn here.
+  quickMarkObjects(marks) {
+    const objects = [];
+    for (const mark of marks) {
+      try {
+        const scale = Number(mark.scale) > 0 ? Number(mark.scale) : 1;
+        const color = typeof mark.color === 'string' ? mark.color : '#f13c50';
+        const width = Math.max(1, Number(mark.width) || 4 * scale);
+        const shadow = () => new Shadow({ color: 'rgba(0,0,0,0.33)', blur: 3 * scale });
+        const box = () => ({ x: Math.min(mark.from.x, mark.to.x), y: Math.min(mark.from.y, mark.to.y), width: Math.abs(mark.to.x - mark.from.x), height: Math.abs(mark.to.y - mark.from.y) });
+        let object = null;
+        if (mark.type === 'arrow' || mark.type === 'darrow') {
+          object = arrowGroup(mark.from.x, mark.from.y, mark.to.x, mark.to.y, { stroke: color, strokeWidth: width }, mark.type === 'darrow');
+          object.set('shadow', shadow());
+        } else if (mark.type === 'line') {
+          object = new Line([mark.from.x, mark.from.y, mark.to.x, mark.to.y], { stroke: color, strokeWidth: width, strokeLineCap: 'round', shadow: shadow() });
+          object.toolType = 'line';
+        } else if (mark.type === 'rect' || mark.type === 'ellipse') {
+          const { x, y, width: boxWidth, height: boxHeight } = box();
+          const common = { left: x - width / 2, top: y - width / 2, originX: 'left', originY: 'top', fill: 'transparent', stroke: color, strokeWidth: width, strokeLineJoin: 'round', shadow: shadow() };
+          object = mark.type === 'rect' ? new Rect({ ...common, width: boxWidth, height: boxHeight }) : new Ellipse({ ...common, rx: boxWidth / 2, ry: boxHeight / 2 });
+          object.toolType = mark.type;
+        } else if (mark.type === 'highlight') {
+          const { x, y, width: boxWidth, height: boxHeight } = box();
+          object = new Rect({ left: x, top: y, originX: 'left', originY: 'top', width: boxWidth, height: boxHeight, fill: color, stroke: color, strokeWidth: 0, opacity: 0.38 });
+          object.toolType = 'highlight';
+        } else if (mark.type === 'pen' && mark.points?.length > 1) {
+          const path = mark.points.map((point, index) => `${index ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ');
+          object = new Path(path, { stroke: color, strokeWidth: width, fill: '', strokeLineCap: 'round', strokeLineJoin: 'round' });
+          object.toolType = 'pen';
+        } else if (mark.type === 'text' && String(mark.text || '').trim()) {
+          // On the frozen screen the text runs right to left from its point, so the point is its right edge.
+          const textWidth = Math.max(10, Number(mark.textWidth) || 100) + 8 * scale;
+          object = new Textbox(String(mark.text), {
+            left: mark.from.x - textWidth - 2.5 * scale, top: mark.from.y - 4.5 * scale, originX: 'left', originY: 'top', width: textWidth, fontSize: 20 * scale, lineHeight: 1.15,
+            fontFamily: mark.font || 'Segoe UI', fontWeight: mark.bold === false ? 'normal' : 'bold', fill: color,
+            stroke: color === '#111111' ? '#ffffff' : 'rgba(0,0,0,0.67)', strokeWidth: 4 * scale, paintFirst: 'stroke',
+            direction: 'rtl', textAlign: 'right', padding: 2
+          });
+          object.toolType = 'text';
+        } else if (mark.type === 'number') {
+          const radius = 15 * scale;
+          const circle = new Circle({ radius, fill: color, originX: 'center', originY: 'center' });
+          const label = new IText(String(mark.number ?? ''), { fontFamily: 'Segoe UI', fontSize: 16 * scale, fontWeight: 700, fill: color === '#ffc929' ? '#111111' : '#ffffff', originX: 'center', originY: 'center', selectable: false, evented: false });
+          object = new Group([circle, label], { left: mark.from.x, top: mark.from.y, originX: 'center', originY: 'center', shadow: shadow() });
+          object.toolType = 'counter';
+          this.counter = Math.max(this.counter, (Number(mark.number) || 0) + 1);
+        }
+        if (object) objects.push(object);
+      } catch {}
+    }
+    return objects;
   }
 
   rememberBackground(dataUrl) {

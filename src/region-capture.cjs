@@ -18,6 +18,8 @@ function titleAt(windows = [], rect) {
   return hit?.title || '';
 }
 
+const isPngBytes = (bytes) => bytes instanceof Uint8Array && bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+
 class RegionCapture {
   constructor({ lastRegionPath, savedRegionsPath, windowList, hidden = false }) {
     this.lastRegionPath = lastRegionPath;
@@ -207,7 +209,7 @@ class RegionCapture {
     const size = frozen.image.getSize();
     const pixels = toImagePixels(rect, size.width / frozen.display.bounds.width, size);
     if (!pixels) return null;
-    const isPng = rendered instanceof Uint8Array && rendered.length > 8 && rendered[0] === 0x89 && rendered[1] === 0x50 && rendered[2] === 0x4e && rendered[3] === 0x47;
+    const isPng = isPngBytes(rendered);
     let png;
     if (isPng) png = Buffer.from(rendered);
     else {
@@ -313,7 +315,10 @@ class RegionCapture {
       const cropped = await this.crop(frozen, choice.rect, choice.options.png);
       if (cropped && purpose === 'capture') await this.saveLastRegion(choice.displayId, cropped.rect);
       // The window the area was taken from (front-most under its centre) names the file.
-      return cropped ? { ...cropped, after, marks: Number(choice.options.marks) || 0, title: titleAt(windows.get(choice.displayId), choice.rect) } : { cancelled: true };
+      // Marks that stay editable in the editor: the picture without them, and the marks themselves.
+      const editable = isPngBytes(choice.options.base) && Array.isArray(choice.options.editable) && choice.options.editable.length
+        ? { base: Buffer.from(choice.options.base), marks: choice.options.editable.slice(0, 500) } : null;
+      return cropped ? { ...cropped, after, marks: Number(choice.options.marks) || 0, editable, title: titleAt(windows.get(choice.displayId), choice.rect) } : { cancelled: true };
     } finally {
       // Hidden, the window waits for the next capture without holding the frozen screen picture.
       for (const { entry } of entries) if (!entry.window.isDestroyed()) { entry.window.hide(); entry.window.webContents.send('region:release'); }

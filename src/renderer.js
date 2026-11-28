@@ -1739,36 +1739,54 @@ async function saveScreenshot() {
 }
 
 // A region cut on the frozen screen by the main process: same finishing and saving as any other screenshot.
-async function saveExternalImage({ bytes, after = 'save', title = '', afterAction = null }) {
+async function pngCanvas(bytes) {
   const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
   const canvas = document.createElement('canvas');
   canvas.width = bitmap.width;
   canvas.height = bitmap.height;
   canvas.getContext('2d').drawImage(bitmap, 0, 0);
   bitmap.close();
+  return canvas;
+}
+
+async function saveExternalImage({ bytes, after = 'save', title = '', afterAction = null, editable = null }) {
+  const canvas = await pngCanvas(bytes);
   document.documentElement.dataset.lastRegionCapture = `${canvas.width}x${canvas.height}`;
-  const result = await finishAndSaveScreenshot(canvas, { title, afterAction });
+  // Marks from the frozen screen that stay editable: the picture without them (same size), and the marks.
+  let marks = null;
+  if (editable?.base && editable.marks?.length) {
+    const base = await pngCanvas(editable.base).catch(() => null);
+    if (base && base.width === canvas.width && base.height === canvas.height) marks = { canvas: base, list: editable.marks };
+  }
+  const result = await finishAndSaveScreenshot(canvas, { title, afterAction, marks });
   // 'Editor' on the quick marks toolbar: the saved picture opens in the full editor.
   if (after === 'edit' && result?.path) await openInEditor(result.path);
 }
 
 // Optional redaction and styling, encoding to the chosen format, saving, then the card and automations.
 // afterAction: the action of this capture; left out, it is the one armed by the shortcut (see armAfterAction), if any.
-async function finishAndSaveScreenshot(canvas, { title = '', afterAction } = {}) {
+async function finishAndSaveScreenshot(canvas, { title = '', afterAction, marks = null } = {}) {
   const finish = window.aurumImageFinish;
   if (state.autoRedact && api.detectSensitiveRegions) {
     setStatus('מאתר מידע רגיש…', 'busy');
     const detection = await api.detectSensitiveRegions(canvas.toDataURL('image/png'));
     if (detection.regions.length) {
       canvas = finish.redact(canvas, detection.regions);
+      if (marks) marks.canvas = finish.redact(marks.canvas, detection.regions);
       document.documentElement.dataset.lastAutoRedactions = String(detection.regions.length);
       showToast(`הושחרו לפני השמירה: ${detection.summary}`, 6000);
     } else document.documentElement.dataset.lastAutoRedactions = '0';
   }
-  if (state.autoBeautify) canvas = await finish.beautifyCanvas(canvas.toDataURL('image/png'), state.autoBeautifyStyle);
+  // A framed picture no longer lines up with the marks: they stay part of it then.
+  if (state.autoBeautify) { canvas = await finish.beautifyCanvas(canvas.toDataURL('image/png'), state.autoBeautifyStyle); marks = null; }
   document.documentElement.dataset.lastWatermark = String(stampWatermark(canvas, canvas.getContext('2d'), 'images'));
+  if (marks) stampWatermark(marks.canvas, marks.canvas.getContext('2d'), 'images');
   const image = await finish.encode(canvas, state.imageFormat, state.imageQuality / 100);
   const result = await api.saveScreenshot(image.bytes, { format: state.imageFormat, width: image.width, height: image.height, title });
+  if (marks && result?.path && api.attachEditorMarks) {
+    const attached = await api.attachEditorMarks(result.path, { backgroundDataUrl: marks.canvas.toDataURL('image/png'), quickMarks: marks.list, width: canvas.width, height: canvas.height }).catch(() => null);
+    document.documentElement.dataset.lastEditableMarks = attached?.attached ? String(marks.list.length) : '0';
+  }
   runAfterScreenshot(result, afterAction);
   return result;
 }

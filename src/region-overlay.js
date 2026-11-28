@@ -357,12 +357,18 @@
     finished = true;
     root.dataset.regionAfter = after;
     let png = null;
+    let base = null;
+    let editable = null;
     if (shapes.length) {
       await markup.settled?.();
       const pixels = geometry.toImagePixels(rect, session.scale, { width: frozen.width, height: frozen.height });
       png = await markup.renderSelection({ frozen, scale: session.scale, rect, pixels, shapes });
+      // Kept with the capture so the editor opens these marks as items that can still be moved and resized.
+      editable = markup.editableMarks(shapes, session.scale, pixels);
+      if (editable.length) base = await markup.renderSelection({ frozen, scale: session.scale, rect, pixels, shapes: shapes.filter((shape) => !markup.EDITABLE.has(shape.type)) });
+      else editable = null;
     }
-    api.finish(session.displayId, rect, { after, png, marks: shapes.length });
+    api.finish(session.displayId, rect, { after, png, marks: shapes.length, base, editable });
   }
 
   function cancel() {
