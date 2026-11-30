@@ -58,7 +58,24 @@
   }
   const normalizeWidth = (value) => (Object.hasOwn(WIDTHS, value) ? value : 'medium');
 
-  const api = { TOOLS, WIDTHS, check, defaults, keyLabel, labelOf, normalize, normalizeShown, normalizeWidth, toolForKey };
+  // The order of the tools on the toolbar (and in the "+" panel), changed by dragging. A saved order is kept as far as
+  // it names real tools, each once; tools it does not name come after, in the usual order.
+  const USUAL_ORDER = Object.freeze(['move', 'arrow', 'darrow', 'line', 'rect', 'ellipse', 'pen', 'smartpen', 'highlight', 'text', 'blur', 'number', 'erase']);
+  function normalizeOrder(saved) {
+    const order = [];
+    for (const name of Array.isArray(saved) ? saved : []) if (USUAL_ORDER.includes(name) && !order.includes(name)) order.push(name);
+    for (const name of USUAL_ORDER) if (!order.includes(name)) order.push(name);
+    return order;
+  }
+  // The order with one tool taken out and put before another (null: at the end).
+  function moveInOrder(order, name, before) {
+    const rest = normalizeOrder(order).filter((item) => item !== name);
+    const at = before && before !== name ? rest.indexOf(before) : -1;
+    rest.splice(at < 0 ? rest.length : at, 0, name);
+    return rest;
+  }
+
+  const api = { TOOLS, USUAL_ORDER, WIDTHS, check, defaults, keyLabel, labelOf, moveInOrder, normalize, normalizeOrder, normalizeShown, normalizeWidth, toolForKey };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AurumToolKeys = api;
 })(typeof window !== 'undefined' ? window : globalThis);

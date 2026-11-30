@@ -252,4 +252,58 @@ test.describe.serial('the tools\' keys on the frozen screen', () => {
     await escape();
     await escape();
   });
+  test('the "+" panel: dragging a row changes the order of the tools, on the toolbar too, and it is kept', async () => {
+    await open();
+    await overlay.locator('[data-command="tool-keys"]').evaluate((button) => button.click());
+    await overlay.locator('[data-command="keys-reset"]').evaluate((button) => button.click());
+    const orderNow = () => overlay.evaluate(() => document.documentElement.dataset.toolsOrder.split(','));
+    const usual = await orderNow();
+    expect(usual.slice(0, 2)).toEqual(['move', 'arrow']);
+    // The text row, taken by its grip and carried above the arrow row.
+    const dragRow = (tool, target, release = true) => overlay.evaluate(async ([name, onto, drop]) => {
+      const box = document.querySelector('#keys-rows');
+      const grip = document.querySelector(`.tool-row[data-row-tool="${name}"] .grip`).getBoundingClientRect();
+      const goal = document.querySelector(`.tool-row[data-row-tool="${onto}"]`).getBoundingClientRect();
+      const fire = (element, type, x, y, buttons) => element.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, buttons, bubbles: true, cancelable: true, pointerId: 1 }));
+      const x = grip.left + grip.width / 2;
+      fire(document.querySelector(`.tool-row[data-row-tool="${name}"] .grip`), 'pointerdown', x, grip.top + grip.height / 2, 1);
+      for (let step = 1; step <= 6; step += 1) {
+        fire(box, 'pointermove', x, grip.top + (goal.top + 3 - grip.top) * (step / 6), 1);
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      const during = { dragging: document.documentElement.dataset.rowDragging, ghost: document.querySelector('.row-ghost')?.textContent || '', marked: document.querySelectorAll('.tool-row.dragging').length };
+      if (drop) fire(box, 'pointerup', x, goal.top + 3, 0);
+      return during;
+    }, [tool, target, release]);
+    if (process.env.COMPARE_SHOTS) {
+      await dragRow('blur', 'rect', false);
+      await overlay.screenshot({ path: require('node:path').join(process.env.COMPARE_SHOTS, 'row-drag.png') });
+      await overlay.evaluate(() => document.querySelector('#keys-rows').dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 })));
+    }
+    const during = await dragRow('text', 'arrow');
+    expect(during.dragging).toBe('text');
+    expect(during.ghost).toContain('טקסט');
+    expect(during.marked).toBe(1);
+    await expect(overlay.locator('.row-ghost')).toHaveCount(0);
+    expect((await orderNow()).slice(0, 3)).toEqual(['move', 'text', 'arrow']);
+    // The toolbar itself follows.
+    const onBar = () => overlay.evaluate(() => [...document.querySelectorAll('#toolbar .tools [data-tool]')].map((button) => button.dataset.tool));
+    expect((await onBar()).slice(0, 3)).toEqual(['move', 'text', 'arrow']);
+    expect(await overlay.evaluate(() => [...document.querySelectorAll('#keys-rows .tool-row')].map((row) => row.dataset.rowTool).slice(0, 3))).toEqual(['move', 'text', 'arrow']);
+    // A plain press on a row (no movement) still asks for a key, as before.
+    await overlay.locator('[data-key-tool="rect"]').evaluate((button) => button.click());
+    await expect(overlay.locator('[data-key-tool="rect"]')).toHaveAttribute('data-listening', 'true');
+    await escape();
+    await escape();
+    await escape();
+    // Kept for the next capture; the usual order comes back on request.
+    await open();
+    expect((await onBar()).slice(0, 3)).toEqual(['move', 'text', 'arrow']);
+    await overlay.locator('[data-command="tool-keys"]').evaluate((button) => button.click());
+    await overlay.locator('[data-command="keys-reset"]').evaluate((button) => button.click());
+    expect(await orderNow()).toEqual(usual);
+    await escape();
+    await escape();
+    expect(runtimeErrors).toEqual([]);
+  });
 });

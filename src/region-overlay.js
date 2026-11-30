@@ -451,6 +451,8 @@
   const readSaved = (name) => { try { return JSON.parse(localStorage.getItem(name) || 'null'); } catch { return null; } };
   const writeSaved = (name, value) => { try { localStorage.setItem(name, JSON.stringify(value)); } catch {} };
   let shown = toolKeys.normalizeShown(readSaved(TOOLS_SHOWN_SAVED));
+  const TOOLS_ORDER_SAVED = 'aurum-region-tools-order';
+  let order = toolKeys.normalizeOrder(readSaved(TOOLS_ORDER_SAVED));
   let lineWidth = toolKeys.normalizeWidth(readSaved(LINE_WIDTH_SAVED));
   // How the pointer looks (see region-cursor.js): a style and the colour of its glow.
   const CURSOR_SAVED = 'aurum-region-cursor';
@@ -509,9 +511,16 @@
       button.hidden = !shown[tool];
     }
     root.dataset.toolsShown = toolKeys.TOOLS.filter(({ tool }) => shown[tool]).map(({ tool }) => tool).join(',');
-    $('#keys-rows').replaceChildren(...toolKeys.TOOLS.map(({ tool, label }) => {
+    // The toolbar and the list follow the order chosen by dragging.
+    const afterTools = toolbar.querySelector('[data-command="undo"]');
+    for (const name of order) afterTools.before(toolbar.querySelector(`[data-tool="${name}"]`));
+    root.dataset.toolsOrder = order.join(',');
+    $('#keys-rows').replaceChildren(...order.map((name) => toolKeys.TOOLS.find((item) => item.tool === name)).map(({ tool, label }) => {
       const line = document.createElement('div');
       line.className = 'tool-row';
+      line.dataset.rowTool = tool;
+      const grip = Object.assign(document.createElement('span'), { className: 'grip', textContent: '⠿', title: 'גרירה לשינוי הסדר' });
+      grip.setAttribute('aria-hidden', 'true');
       const show = document.createElement('button');
       show.className = 'show';
       show.dataset.showTool = tool;
@@ -527,12 +536,95 @@
       const name = document.createElement('span');
       name.append(Object.assign(document.createElement('i'), { textContent: iconOf(tool) }), label);
       row.append(name, Object.assign(document.createElement('kbd'), { textContent: listeningTool === tool ? '…' : toolKeys.keyLabel(keyMap[tool]) || 'אין' }));
-      line.append(show, row);
+      line.append(grip, show, row);
       return line;
     }));
     keysPanel.querySelectorAll('[data-width]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.width === lineWidth)));
     renderCursorRow();
   }
+  // ---- Changing the order by dragging a row (by its grip at once, or by the row itself after a small movement) ----
+  // The row moves between the others as the pointer passes them (they slide aside), and a small card with the tool's
+  // name follows the pointer. On release the order is saved, and the toolbar follows it.
+  const rowsBox = $('#keys-rows');
+  let rowDrag = null;
+  function slideRows(change) {
+    const rows = [...rowsBox.querySelectorAll('.tool-row')];
+    const tops = new Map(rows.map((row) => [row, row.getBoundingClientRect().top]));
+    change();
+    for (const row of rows) {
+      const moved = tops.get(row) - row.getBoundingClientRect().top;
+      if (moved && row !== rowDrag?.line) row.animate([{ transform: `translateY(${moved}px)` }, { transform: 'translateY(0)' }], { duration: 150, easing: 'ease-out' });
+    }
+  }
+  function beginRowDrag(event) {
+    const { line } = rowDrag;
+    rowDrag.active = true;
+    try { rowsBox.setPointerCapture(event.pointerId); } catch {}
+    const box = line.getBoundingClientRect();
+    const ghost = document.createElement('div');
+    ghost.className = 'row-ghost';
+    ghost.append(Object.assign(document.createElement('i'), { textContent: iconOf(rowDrag.tool) }), toolKeys.labelOf(rowDrag.tool));
+    ghost.style.width = `${Math.round(box.width - 24)}px`;
+    document.body.append(ghost);
+    rowDrag.ghost = ghost;
+    rowDrag.offsetY = event.clientY - box.top;
+    rowDrag.left = box.left + 12;
+    line.classList.add('dragging');
+    rowsBox.classList.add('sorting');
+    root.dataset.rowDragging = rowDrag.tool;
+    noteKeys('גוררים למקום הרצוי ומשחררים');
+    moveRowDrag(event);
+  }
+  function moveRowDrag(event) {
+    const { line, ghost } = rowDrag;
+    ghost.style.left = `${Math.round(rowDrag.left)}px`;
+    ghost.style.top = `${Math.round(event.clientY - rowDrag.offsetY)}px`;
+    // Near the top or bottom of a list that scrolls: it scrolls along.
+    const panelBox = keysPanel.getBoundingClientRect();
+    if (event.clientY < panelBox.top + 30) keysPanel.scrollTop -= 12;
+    else if (event.clientY > panelBox.bottom - 30) keysPanel.scrollTop += 12;
+    const before = [...rowsBox.querySelectorAll('.tool-row')].filter((row) => row !== line).find((row) => {
+      const box = row.getBoundingClientRect();
+      return event.clientY < box.top + box.height / 2;
+    }) || null;
+    if (before !== line.nextElementSibling) slideRows(() => rowsBox.insertBefore(line, before));
+  }
+  function endRowDrag(keep) {
+    const drag = rowDrag;
+    rowDrag = null;
+    if (!drag?.active) return;
+    drag.ghost.remove();
+    rowsBox.classList.remove('sorting');
+    delete root.dataset.rowDragging;
+    if (keep) {
+      const next = toolKeys.normalizeOrder([...rowsBox.querySelectorAll('.tool-row')].map((row) => row.dataset.rowTool));
+      if (next.join() !== order.join()) {
+        order = next;
+        writeSaved(TOOLS_ORDER_SAVED, order);
+        noteKeys(`"${toolKeys.labelOf(drag.tool)}" עבר למקום החדש · הסדר נשמר`);
+      } else noteKeys('הסדר לא השתנה');
+    }
+    renderToolKeys();
+    schedule();
+  }
+  rowsBox.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || listeningTool || rowDrag) return;
+    const line = event.target.closest('.tool-row');
+    if (!line || event.target.closest('.show')) return;
+    rowDrag = { line, tool: line.dataset.rowTool, startX: event.clientX, startY: event.clientY, active: false };
+    if (event.target.closest('.grip')) { event.preventDefault(); beginRowDrag(event); }
+  });
+  rowsBox.addEventListener('pointermove', (event) => {
+    if (!rowDrag) return;
+    if (!rowDrag.active) {
+      if (Math.hypot(event.clientX - rowDrag.startX, event.clientY - rowDrag.startY) < 6) return;
+      beginRowDrag(event);
+    } else moveRowDrag(event);
+  });
+  rowsBox.addEventListener('pointerup', () => endRowDrag(true));
+  rowsBox.addEventListener('pointercancel', () => endRowDrag(false));
+  rowsBox.addEventListener('pointerleave', () => { if (rowDrag && !rowDrag.active) rowDrag = null; });
+
   function toggleShown(name) {
     if (name === 'move') return;
     shown = toolKeys.normalizeShown({ ...shown, [name]: !shown[name] });
@@ -577,7 +669,7 @@
     keysIcon.setAttribute('aria-expanded', 'true');
     placePanel();
     listeningTool = null;
-    noteKeys('סימון ✓ מוסיף כלי לסרגל · לחיצה על כלי משנה את המקש');
+    noteKeys('סימון ✓ מוסיף כלי לסרגל · לחיצה על כלי משנה את המקש · גרירה משנה את הסדר');
     if (tool) listenForKey(tool);
     else renderToolKeys();
     syncTextStyle();
@@ -640,7 +732,14 @@
     if (button.dataset.showTool) return toggleShown(button.dataset.showTool);
     if (button.dataset.width) return chooseWidth(button.dataset.width);
     if (button.dataset.command === 'keys-close') return closeToolKeys();
-    if (button.dataset.command === 'keys-reset') { saveToolKeys(toolKeys.defaults()); listeningTool = null; noteKeys('חזרו המקשים הרגילים'); return renderToolKeys(); }
+    if (button.dataset.command === 'keys-reset') {
+      saveToolKeys(toolKeys.defaults());
+      order = toolKeys.normalizeOrder(null);
+      writeSaved(TOOLS_ORDER_SAVED, order);
+      listeningTool = null;
+      noteKeys('חזרו המקשים והסדר הרגילים');
+      return renderToolKeys();
+    }
     if (button === fontButton) return toggleFontMenu();
     if (button === boldButton) return changeTextStyle({ bold: !textChoice.bold });
     if (button.dataset.font) { fontMenu.hidden = true; return changeTextStyle({ font: button.dataset.font }); }

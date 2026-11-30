@@ -79,3 +79,14 @@ test('line thickness: three choices, the middle one when nothing sound is saved'
   assert.equal(normalizeWidth('huge'), 'medium');
   assert.equal(normalizeWidth(null), 'medium');
 });
+
+test('the order of the tools: a saved order is kept as far as it is sound, and a tool can be moved before another', () => {
+  const keys = require('../src/region-tool-keys.js');
+  assert.deepEqual(keys.normalizeOrder(null), [...keys.USUAL_ORDER]);
+  const saved = keys.normalizeOrder(['text', 'nothing', 'text', 'move']);
+  assert.deepEqual(saved.slice(0, 2), ['text', 'move']);
+  assert.equal(saved.length, keys.USUAL_ORDER.length);
+  assert.equal(new Set(saved).size, saved.length);
+  assert.deepEqual(keys.moveInOrder(keys.USUAL_ORDER, 'text', 'arrow').slice(0, 3), ['move', 'text', 'arrow']);
+  assert.equal(keys.moveInOrder(keys.USUAL_ORDER, 'move', null).at(-1), 'move');
+});

@@ -47,8 +47,16 @@ body[data-hint="false"] #hint{display:none}
 #keys-rows{display:grid;gap:2px}
 #toolbar [data-tool][hidden]{display:none}
 #toolbar .more{font-size:18px;color:#ffd36a}
-.keys-cols{display:grid;grid-template-columns:32px 1fr auto;gap:4px;padding:0 8px 0 2px;color:#8ea5bf;font-size:11px}
-.tool-row{display:grid;grid-template-columns:32px 1fr;gap:4px;align-items:center}
+.keys-cols{display:grid;grid-template-columns:16px 32px 1fr auto;gap:4px;padding:0 8px 0 2px;color:#8ea5bf;font-size:11px}
+.tool-row{display:grid;grid-template-columns:16px 32px 1fr;gap:4px;align-items:center;border-radius:8px;touch-action:none}
+/* שינוי סדר הכלים בגרירה: ידית בכל שורה, השורה הנגררת מסומנת, וכרטיס עם שם הכלי הולך עם הסמן */
+.tool-row .grip{color:#5d7691;font-size:14px;line-height:1;text-align:center;cursor:grab;user-select:none}
+.tool-row:hover .grip{color:#ffd36a}
+#keys-rows.sorting,#keys-rows.sorting *{cursor:grabbing!important;user-select:none}
+.tool-row.dragging{outline:1px dashed #c99124;background:#4a381955}
+.tool-row.dragging>*{opacity:.25}
+.row-ghost{position:fixed;z-index:50;display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;box-sizing:border-box;border:1px solid #f5bd46;border-radius:10px;background:#1b2c40f2;color:#fff;font:600 13px "Segoe UI",Arial,sans-serif;direction:rtl;box-shadow:0 14px 30px #000b;pointer-events:none;transform:rotate(-1.5deg) scale(1.03)}
+.row-ghost i{width:22px;font-style:normal;color:#ffd36a;text-align:center}
 #keys-rows button.show{min-width:28px;width:28px;height:28px;padding:0;border:1px solid #39516d;border-radius:6px;background:#0b1420;color:transparent;font-size:14px}
 #keys-rows button.show[aria-pressed="true"]{background:#4a3819;border-color:#c99124;color:#ffd36a}
 #keys-rows button.show:disabled{opacity:.55;cursor:default}
