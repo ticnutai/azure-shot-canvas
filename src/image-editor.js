@@ -178,6 +178,18 @@
     updateStats();
     fitAfterLayout();
     shell.dataset.editorReady = 'true';
+    shell.dispatchEvent(new CustomEvent('aurum:editor-opened', { detail: sourcePath }));
+  }
+
+  // The strip shows a video instead of the picture: the picture is let go (nothing left to edit or save by mistake).
+  function leavePicture(name) {
+    window.aurumEditorFloat?.hide();
+    const leaving = engine;
+    engine = null; sourcePath = null;
+    setDirty(false);
+    $('#editor-save-state').textContent = 'סרטון';
+    $('#editor-file-name').textContent = name;
+    if (loading) loading.catch(() => {}).finally(() => leaving?.dispose()); else leaving?.dispose();
   }
 
   // Every picture opens filling the whole work area: a zoom set by hand on an earlier picture is forgotten, and the
@@ -224,7 +236,9 @@
     // A picture still loading draws onto the canvas: it is released once that is over, not under it.
     const closing = engine;
     engine = null; sourcePath = null;
+    dirty = false;
     if (loading) loading.catch(() => {}).finally(() => closing?.dispose()); else closing?.dispose();
+    shell.dispatchEvent(new CustomEvent('aurum:editor-closed'));
   }
 
   // Moving a zoomed picture: drag with the middle mouse button, or hold the space bar and drag.
@@ -254,7 +268,7 @@
     workspace.addEventListener('pointercancel', endPan, true);
   }
 
-  window.aurumEditor = { open: openEditor, close: closeEditor, currentName: () => $('#editor-file-name').textContent, currentPath: () => sourcePath, isOpen: () => !shell.classList.contains('hidden'), stats: () => engine?.stats(), objects: () => engine?.annotationsJson() || [], exportDataUrl: () => engine?.exportDataUrl(),
+  window.aurumEditor = { open: openEditor, close: closeEditor, currentName: () => $('#editor-file-name').textContent, currentPath: () => sourcePath, leavePicture, isDirty: () => Boolean(engine) && dirty, hasSelection: () => Boolean(engine?.hasSelection()), isEditingText: () => Boolean(engine?.isEditingText()), isOpen: () => !shell.classList.contains('hidden'), stats: () => engine?.stats(), objects: () => engine?.annotationsJson() || [], exportDataUrl: () => engine?.exportDataUrl(),
     // Where a point of the picture is on the page (for checks that press the mouse on the picture).
     sceneToClient: (x, y) => {
       const box = engine.canvas.upperCanvasEl.getBoundingClientRect();
