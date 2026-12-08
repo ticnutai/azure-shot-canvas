@@ -577,6 +577,34 @@
   grip.addEventListener('pointerup', endDrag);
   grip.addEventListener('lostpointercapture', endDrag);
 
+  // The header of the open window (its title and the empty space around it) moves the window too: it is the
+  // natural place to take it by, and a large one. Its buttons keep doing their own job.
+  for (const header of document.querySelectorAll('#quickbar > header, #history > header')) {
+    const grabber = document.createElement('span');
+    grabber.className = 'header-grip';
+    grabber.textContent = '⠿';
+    grabber.setAttribute('aria-hidden', 'true');
+    header.prepend(grabber);
+    header.title = 'גרירה מהכותרת מזיזה את החלון לכל מקום בקצה המסך';
+    let pressedAtHeader = null;
+    header.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || event.target.closest('button, input, select, a')) return;
+      pressedAtHeader = { x: event.screenX, y: event.screenY };
+      header.setPointerCapture(event.pointerId);
+      closeMenu();
+    });
+    header.addEventListener('pointermove', (event) => {
+      if (dragging && !(event.buttons & 1)) { pressedAtHeader = null; endDrag(); return; }
+      if (!pressedAtHeader || dragging || Math.hypot(event.screenX - pressedAtHeader.x, event.screenY - pressedAtHeader.y) < 5) return;
+      dragging = true;
+      root.dataset.dragging = 'true';
+      api.drag(true);
+    });
+    const letGo = () => { pressedAtHeader = null; endDrag(); };
+    header.addEventListener('pointerup', letGo);
+    header.addEventListener('lostpointercapture', letGo);
+  }
+
   const runCaptureAction = async (action) => {
     const item = captures[selected];
     if (!item) return;

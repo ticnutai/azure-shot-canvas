@@ -51,3 +51,10 @@ body[data-edge="left"] .resize-handle[data-side="w"],body[data-edge="right"] .re
 #show-actions{display:none}html[data-view="capture"] #show-actions{display:block}
 /* The bar is a set of buttons, not a page: clicking or dragging on it never selects its labels (that left grey boxes). */
 html,body{user-select:none}
+
+/* גרירת החלון מהכותרת: כל הכותרת נתפסת (חוץ מהכפתורים), עם ידית נקודות וסמן של יד */
+#quickbar>header,#history>header{cursor:grab;touch-action:none}
+#quickbar>header button,#history>header button{cursor:pointer}
+html[data-dragging="true"] #quickbar>header,html[data-dragging="true"] #history>header{cursor:grabbing}
+.header-grip{flex:none;margin-inline-end:6px;color:#8a7a55;font-size:16px;line-height:1;letter-spacing:-1px}
+#quickbar>header:hover .header-grip,#history>header:hover .header-grip{color:#f5bd46}

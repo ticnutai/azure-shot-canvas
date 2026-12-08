@@ -317,6 +317,25 @@ test.describe.serial('slim capture strip', () => {
     await expect(page.locator('#quickbar-edge')).toHaveValue('top');
     await page.locator('#quickbar-style').selectOption('panel');
     await expect(strip.locator('body')).toHaveAttribute('data-style', 'panel');
+    // The full panel is taken by its header: a press on the title and a move drags it; a press on a header button does not.
+    const dragging = () => app.evaluate(() => globalThis.__aurumQa.quickbarDragging);
+    const before = await strip.evaluate(() => window.quickbarApi.getState().then((state) => state.preferences));
+    await expect(strip.locator('#quickbar > header .header-grip')).toHaveCount(1);
+    expect(await strip.locator('#quickbar > header').evaluate((node) => getComputedStyle(node).cursor)).toBe('grab');
+    const fire = (selector, type, dx, buttons) => strip.locator(selector).evaluate((node, [kind, x, held]) => {
+      const box = node.getBoundingClientRect();
+      node.dispatchEvent(new PointerEvent(kind, { bubbles: true, button: 0, buttons: held, pointerId: 1, screenX: window.screenX + box.x + x, screenY: window.screenY + box.y + 4, clientX: box.x + x, clientY: box.y + 4 }));
+    }, [type, dx, buttons]);
+    await fire('#show-gallery', 'pointerdown', 4, 1);
+    await fire('#show-gallery', 'pointermove', 40, 1);
+    expect(await dragging()).toBe(false);
+    await fire('#show-gallery', 'pointerup', 40, 0);
+    await fire('#quickbar-title', 'pointerdown', 4, 1);
+    await fire('#quickbar-title', 'pointermove', 40, 1);
+    await expect.poll(dragging).toBe(true);
+    await fire('#quickbar-title', 'pointermove', 42, 0);
+    await expect.poll(dragging).toBe(false);
+    await strip.evaluate((spot) => window.quickbarApi.setPreferences(spot), { edge: before.edge, offset: before.offset, display: before.display });
     await page.locator('#quickbar-style').selectOption('strip');
     await expect(strip.locator('body')).toHaveAttribute('data-style', 'strip');
     expect(runtimeErrors).toEqual([]);
