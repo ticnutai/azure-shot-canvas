@@ -283,7 +283,7 @@ test.describe.serial('smart erase in the editor', () => {
     // Stretched by its corner over the rest of the button (reading the picture lets go of what was chosen).
     await press(moved.left + moved.width / 2, moved.top + moved.height / 2);
     await expect(bar).toHaveAttribute('data-kind', 'erase');
-    await expect(page.locator('#editor-erase-result')).toContainText('המשך הקווים');
+    await expect(page.locator('#editor-erase-result')).toContainText('המשך קווי');
     // (Its handles stand a little outside it, so that a low word still has room between them.)
     const corner = await client(moved.left + moved.width, moved.top + moved.height).then(({ x, y }) => ({ x: x + 6, y: y + 6 }));
     const target = await client(500, 610);

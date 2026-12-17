@@ -23,13 +23,14 @@ test('a word on a plain background: found as plain, erased to exactly that colou
   assert.deepEqual(at(image, 10, 10), before);
 });
 
-test('a frame line crossing the place goes on through it; a gradient stays a gradient', () => {
-  // A white panel with a grey line at y = 30 and a blue band below it.
-  const image = picture(100, 60, (x, y) => (y === 30 ? [150, 150, 150] : y > 40 ? [40, 90, 200] : WHITE));
+test('a frame line crossing the place goes on through it when something else in it is erased; a gradient stays a gradient', () => {
+  // A white panel with a grey line at y = 30, a blue band below it, and a word just above the line.
+  const image = picture(100, 60, (x, y) => (y === 30 ? [150, 150, 150] : y > 40 ? [40, 90, 200] : x >= 44 && x < 56 && y >= 25 && y < 29 && (x + y) % 2 ? [20, 20, 20] : WHITE));
   const mask = rectMask(100, 60, { x: 40, y: 24, width: 20, height: 24 });
   const done = erase(image, mask);
   assert.equal(done.method, 'lines');
   assert.ok(close(at(image, 50, 30), [150, 150, 150], 40), `line: ${at(image, 50, 30)}`);
+  for (let x = 44; x < 56; x += 1) assert.ok(close(at(image, x, 26), WHITE, 30), `word left at ${x}: ${at(image, x, 26)}`);
   assert.ok(close(at(image, 50, 26), WHITE, 30), `above: ${at(image, 50, 26)}`);
   assert.ok(close(at(image, 50, 46), [40, 90, 200], 30), `below: ${at(image, 50, 46)}`);
 
@@ -37,6 +38,33 @@ test('a frame line crossing the place goes on through it; a gradient stays a gra
   const done2 = erase(ramp, rectMask(100, 40, { x: 40, y: 10, width: 20, height: 20 }), { method: 'lines' });
   assert.equal(done2.method, 'lines');
   assert.ok(close(at(ramp, 50, 20), [100, 100, 155], 6), `gradient: ${at(ramp, 50, 20)}`);
+});
+
+test('what is marked goes with the lines that cross it: only a line, or wires over a sky, leave no trace', () => {
+  // Only a line of the panel in the place: it goes. Asked for ("table lines"), it goes on.
+  const panel = () => picture(100, 60, (x, y) => (y === 30 ? [150, 150, 150] : WHITE));
+  const alone = panel();
+  erase(alone, rectMask(100, 60, { x: 40, y: 24, width: 20, height: 14 }));
+  for (let x = 40; x < 60; x += 1) assert.ok(close(at(alone, x, 30), WHITE, 12), `line left at ${x}: ${at(alone, x, 30)}`);
+  const asked = panel();
+  erase(asked, rectMask(100, 60, { x: 40, y: 24, width: 20, height: 14 }), { method: 'lines' });
+  assert.ok(close(at(asked, 50, 30), [150, 150, 150], 40), `asked: ${at(asked, 50, 30)}`);
+
+  // A sky (a gradient with a little noise) with two dark wires across all of it: a box over the wires gives sky, with no
+  // dark smear where the wires come in, and the wires outside the box stay as they were.
+  const wireAt = (x, y) => Math.abs(y - (40 + (x - 80) ** 2 * 0.002)) < 1.2 || Math.abs(y - (60 + (x - 80) ** 2 * 0.002)) < 1.2;
+  const sky = () => picture(160, 100, (x, y) => {
+    const n = ((x * 7 + y * 13) % 5) - 2;
+    return wireAt(x, y) ? [45, 45, 50] : [80 + y + n, 140 + Math.round(y * 0.6) + n, 220 + n];
+  });
+  for (const method of ['auto', 'smooth']) {
+    const image = sky();
+    erase(image, rectMask(160, 100, { x: 50, y: 30, width: 60, height: 40 }), { method });
+    let darkest = 255;
+    for (let y = 30; y < 70; y += 1) for (let x = 50; x < 110; x += 1) darkest = Math.min(darkest, at(image, x, y)[2]);
+    assert.ok(darkest > 190, `${method}: the darkest blue in the box is ${darkest}`);
+    assert.deepEqual(at(image, 20, 40 + Math.round(60 ** 2 * 0.002)), [45, 45, 50]);
+  }
 });
 
 test('a busy photo-like background is filled smoothly from its surroundings, with no hole and no wild colour', () => {

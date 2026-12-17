@@ -13,6 +13,7 @@
   const KNOWN = 0;
   const BAND = 1;
   const INSIDE = 2;
+  const SKIPPED = 3; // a thin thing next to the place: not filled, and not filled from
   const RING = 3; // how far around the place the background is read, in pixels
   const SOLID_SHARE = 0.86; // this share of the ring in one colour → a plain background
   const SMOOTH_LIMIT = 900 * 900; // bigger places are filled by rows and columns, which is fast at any size
@@ -204,7 +205,7 @@
   // a row agree (a frame line, a band of colour) the row goes on; where they differ but the column agrees, the column
   // does; otherwise both are blended, each side by nearness. So lines and gradients that cross the place go on through it.
   const SAME = 24;
-  function fillLines(image, mask, box, background = null) {
+  function fillLines(image, mask, box, background = null, skip = null) {
     const { width, height, data } = image;
     const source = new Uint8ClampedArray(data);
     // How far the nearest known pixel is from each pixel of the place, going each way; 0 when the picture's edge comes
@@ -242,15 +243,32 @@
       else if (da || db) for (let c = 0; c < 4; c += 1) value[c] = source[(da ? a : b) + c];
       return da && db ? da + db : (da || db) * 2;
     };
+    // Thin things that cross the edge (`skip`) are not sources: the first pixel past them is, or none along the thing itself.
+    const past = (index, distance, step, room) => {
+      if (!skip || !distance) return distance;
+      let d = distance;
+      let at = index + step * d;
+      if (!skip[at]) return d;
+      const first = at;
+      while ((skip[at] || mask[at]) && d < room && d < distance + 16) { d += 1; at += step; }
+      // Still the same thing further on (a wire along the row): no source this way.
+      return skip[at] || mask[at] || alike(at * 4, first * 4) ? 0 : d;
+    };
     const away = (v) => (background ? Math.abs(v[0] - background[0]) + Math.abs(v[1] - background[1]) + Math.abs(v[2] - background[2]) : 0);
     for (let y = box.y; y < box.y + box.height; y += 1) {
       for (let x = box.x; x < box.x + box.width; x += 1) {
         const index = y * width + x;
         if (!mask[index]) continue;
         const at = (y - box.y) * box.width + (x - box.x);
-        const rowSpan = along(row, (index - toLeft[at]) * 4, toLeft[at], (index + toRight[at]) * 4, toRight[at]);
+        let dl = past(index, toLeft[at], -1, x);
+        let dr = past(index, toRight[at], 1, width - 1 - x);
+        let du = past(index, toUp[at], -width, y);
+        let dd = past(index, toDown[at], width, height - 1 - y);
+        // Only thin things all around: as without them.
+        if (skip && !dl && !dr && !du && !dd) { dl = toLeft[at]; dr = toRight[at]; du = toUp[at]; dd = toDown[at]; }
+        const rowSpan = along(row, (index - dl) * 4, dl, (index + dr) * 4, dr);
         const rowSame = same;
-        const columnSpan = along(column, (index - toUp[at] * width) * 4, toUp[at], (index + toDown[at] * width) * 4, toDown[at]);
+        const columnSpan = along(column, (index - du * width) * 4, du, (index + dd * width) * 4, dd);
         const columnSame = same;
         if (!rowSpan && !columnSpan) continue;
         let chosen = !columnSpan ? row : !rowSpan ? column : null;
@@ -306,17 +324,17 @@
 
   // Fast marching (Telea): the place is filled from its edge inward, each pixel from the known pixels within `radius`,
   // weighted by nearness, by direction (along the way the edge moves) and by how early they were filled.
-  function fillSmooth(image, mask, radius = 5) {
+  function fillSmooth(image, mask, radius = 5, skip = null) {
     const { width, height, data } = image;
     const flags = new Uint8Array(width * height);
     const times = new Float64Array(width * height);
     const heap = new Heap();
     for (let index = 0; index < mask.length; index += 1) {
-      if (mask[index]) { flags[index] = INSIDE; times[index] = 1e6; }
+      if (mask[index]) { flags[index] = INSIDE; times[index] = 1e6; } else if (skip && skip[index]) flags[index] = SKIPPED;
     }
     // The edge: known pixels next to the place.
     for (let index = 0; index < mask.length; index += 1) {
-      if (mask[index]) continue;
+      if (mask[index] || flags[index] === SKIPPED) continue;
       const x = index % width;
       const y = (index - x) / width;
       if ((x > 0 && mask[index - 1]) || (x < width - 1 && mask[index + 1]) || (y > 0 && mask[index - width]) || (y < height - 1 && mask[index + width])) {
@@ -324,7 +342,7 @@
         heap.push(0, index);
       }
     }
-    const timeAt = (x, y) => (x < 0 || y < 0 || x >= width || y >= height || flags[y * width + x] === INSIDE ? 1e6 : times[y * width + x]);
+    const timeAt = (x, y) => (x < 0 || y < 0 || x >= width || y >= height || flags[y * width + x] >= INSIDE ? 1e6 : times[y * width + x]);
     const solve = (x1, y1, x2, y2) => {
       const t1 = timeAt(x1, y1);
       const t2 = timeAt(x2, y2);
@@ -350,6 +368,9 @@
         const gradY = (timeAt(nx, ny + 1) < 1e6 && timeAt(nx, ny - 1) < 1e6) ? (timeAt(nx, ny + 1) - timeAt(nx, ny - 1)) / 2 : 0;
         const sum = [0, 0, 0, 0];
         let weights = 0;
+        // Thin things count only when nothing else is near.
+        const spare = [0, 0, 0, 0];
+        let spareWeights = 0;
         for (let dy = -radius; dy <= radius; dy += 1) {
           for (let dx = -radius; dx <= radius; dx += 1) {
             const qx = nx + dx;
@@ -363,11 +384,18 @@
             const direction = Math.abs((-dx * gradX - dy * gradY) / length) || 1e-6;
             const level = 1 / (1 + Math.abs(times[q] - times[near]));
             const weight = direction * (1 / length2) * level;
+            if (flags[q] === SKIPPED) {
+              for (let channel = 0; channel < 4; channel += 1) spare[channel] += data[q * 4 + channel] * weight;
+              spareWeights += weight;
+              continue;
+            }
             for (let channel = 0; channel < 4; channel += 1) sum[channel] += data[q * 4 + channel] * weight;
             weights += weight;
           }
         }
-        if (weights) for (let channel = 0; channel < 4; channel += 1) data[near * 4 + channel] = Math.round(sum[channel] / weights);
+        const from = weights ? sum : spare;
+        const total = weights || spareWeights;
+        if (total) for (let channel = 0; channel < 4; channel += 1) data[near * 4 + channel] = Math.round(from[channel] / total);
         flags[near] = BAND;
         heap.push(times[near], near);
       }
@@ -380,10 +408,143 @@
     const found = analyze(image, mask);
     if (!found) return null;
     const chosen = method === 'auto' ? found.method : method;
+    // Thin things that cross the edge (wires over a sky) go with what is erased. Lines go on through the place only when
+    // asked for, or when something else in it is what is erased (a word in a table: its lines stay).
+    const skip = chosen === 'solid' || method === 'lines' ? null : thinAround(image, mask, found.box);
     if (chosen === 'solid') fillSolid(image, mask, color || found.color);
-    else if (chosen === 'lines') fillLines(image, mask, found.box, found.color);
-    else fillSmooth(image, mask);
+    else if (chosen === 'lines' && skip) {
+      const before = new Uint8ClampedArray(image.data);
+      fillLines(image, mask, found.box, found.color, skip);
+      if (holdsMore(before, image, mask, found.box, skip)) {
+        image.data.set(before);
+        fillLines(image, mask, found.box, found.color);
+      }
+    } else if (chosen === 'lines') fillLines(image, mask, found.box, found.color);
+    else fillSmooth(image, mask, 5, skip);
     return { method: chosen, detected: found.method, hex: color ? toHex(color) : found.hex, box: found.box };
+  }
+
+  // ---- Thin things across the edge ----------------------------------------------------------------------------------------
+  // Wires over a sky, a line of a table, strokes of letters cut by the frame: thin things that go on outside the place are
+  // not its background. Filled from, they are smeared into it or carried through it. A pixel near the place is one when it
+  // stands out from most of what is around it (things up to about THIN pixels thick); a busy texture is left as it is.
+  const THIN = 6;
+  const THIN_APART = 24;
+  function thinAround(image, mask, box, reach = 6) {
+    const { width, height, data } = image;
+    const left = Math.max(0, box.x - reach);
+    const top = Math.max(0, box.y - reach);
+    const right = Math.min(width - 1, box.x + box.width - 1 + reach);
+    const bottom = Math.min(height - 1, box.y + box.height - 1 + reach);
+    const skip = new Uint8Array(width * height);
+    const side = 2 * THIN + 1;
+    const values = [new Int16Array(side * side), new Int16Array(side * side), new Int16Array(side * side)];
+    let near = 0;
+    let thin = 0;
+    for (let y = top; y <= bottom; y += 1) {
+      for (let x = left; x <= right; x += 1) {
+        const index = y * width + x;
+        if (mask[index]) continue;
+        let close = false;
+        for (let d = 1; d <= reach && !close; d += 1) {
+          close = (x - d >= 0 && mask[index - d]) || (x + d < width && mask[index + d]) || (y - d >= 0 && mask[index - d * width]) || (y + d < height && mask[index + d * width]);
+        }
+        if (!close) continue;
+        near += 1;
+        let count = 0;
+        for (let wy = Math.max(0, y - THIN); wy <= Math.min(height - 1, y + THIN); wy += 1) {
+          for (let wx = Math.max(0, x - THIN); wx <= Math.min(width - 1, x + THIN); wx += 1) {
+            const at = wy * width + wx;
+            if (mask[at]) continue;
+            values[0][count] = data[at * 4];
+            values[1][count] = data[at * 4 + 1];
+            values[2][count] = data[at * 4 + 2];
+            count += 1;
+          }
+        }
+        if (count < 9) continue;
+        let apart = 0;
+        for (let channel = 0; channel < 3; channel += 1) {
+          const middle = values[channel].subarray(0, count).sort()[count >> 1];
+          apart = Math.max(apart, Math.abs(data[index * 4 + channel] - middle));
+        }
+        if (apart > THIN_APART) { skip[index] = 1; thin += 1; }
+      }
+    }
+    return thin && thin <= near * 0.35 ? skip : null;
+  }
+
+  // Whether the place holds more than the thin things that cross its edge: what was taken away (`before` against the
+  // picture now) that is not reached from where they come in, going only along what is thin. A word in a table, or an icon
+  // that sits on one of its lines, is more; a wire over a sky, straight or sagging, is not.
+  function holdsMore(before, image, mask, box, skip) {
+    const { width, height, data } = image;
+    const w = box.width;
+    const h = box.height;
+    const gone = new Uint8Array(w * h);
+    let total = 0;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const index = (box.y + y) * width + box.x + x;
+        if (!mask[index]) continue;
+        const i = index * 4;
+        if (Math.max(Math.abs(before[i] - data[i]), Math.abs(before[i + 1] - data[i + 1]), Math.abs(before[i + 2] - data[i + 2])) > THIN_APART) {
+          gone[y * w + x] = 1;
+          total += 1;
+        }
+      }
+    }
+    if (!total) return false;
+    // How much of the square around a pixel was taken away: a line leaves most of it, a thing on the line does not.
+    const sums = new Int32Array((w + 1) * (h + 1));
+    for (let y = 0; y < h; y += 1) {
+      let row = 0;
+      for (let x = 0; x < w; x += 1) {
+        row += gone[y * w + x];
+        sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + row;
+      }
+    }
+    const thin = (x, y) => {
+      const x0 = Math.max(0, x - THIN); const x1 = Math.min(w, x + THIN + 1);
+      const y0 = Math.max(0, y - THIN); const y1 = Math.min(h, y + THIN + 1);
+      const taken = sums[y1 * (w + 1) + x1] - sums[y0 * (w + 1) + x1] - sums[y1 * (w + 1) + x0] + sums[y0 * (w + 1) + x0];
+      return taken < (x1 - x0) * (y1 - y0) * 0.5;
+    };
+    const seen = new Uint8Array(w * h);
+    const stack = [];
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (!gone[y * w + x] || !thin(x, y)) continue;
+        let comes = false;
+        for (let dy = -1; dy <= 1 && !comes; dy += 1) {
+          for (let dx = -1; dx <= 1 && !comes; dx += 1) {
+            const nx = box.x + x + dx;
+            const ny = box.y + y + dy;
+            comes = nx >= 0 && ny >= 0 && nx < width && ny < height && Boolean(skip[ny * width + nx]);
+          }
+        }
+        if (comes) { seen[y * w + x] = 1; stack.push(y * w + x); }
+      }
+    }
+    let reached = stack.length;
+    while (stack.length) {
+      const at = stack.pop();
+      const x = at % w;
+      const y = (at - x) / w;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const near = ny * w + nx;
+          if (seen[near] || !gone[near] || !thin(nx, ny)) continue;
+          seen[near] = 1;
+          reached += 1;
+          stack.push(near);
+        }
+      }
+    }
+    return total - reached > Math.max(8, total * 0.02);
   }
 
   // ---- The item under a click -------------------------------------------------------------------------------------------
@@ -768,13 +929,13 @@
     return null;
   }
 
-  const METHOD_NAMES = Object.freeze({ solid: 'צבע הרקע', lines: 'המשך הקווים והצבעים מסביב', smooth: 'השלמה רכה מהסביבה' });
+  const METHOD_NAMES = Object.freeze({ solid: 'צבע הרקע', lines: 'המשך קווי הטבלה והמסגרת', smooth: 'השלמה רכה מהסביבה' });
   // The ways to fill, as the user chooses them (in the editor and on the frozen screen). "ai" is done by ai-erase.js.
   const METHODS = Object.freeze([
     { id: 'auto', label: 'אוטומטי' },
     { id: 'solid', label: 'צבע הרקע' },
-    { id: 'lines', label: 'המשך הקווים' },
-    { id: 'smooth', label: 'השלמה רכה' },
+    { id: 'lines', label: 'המשך קווי טבלה' },
+    { id: 'smooth', label: 'השלמה רכה (תמונות, שמים)' },
     { id: 'ai', label: 'בינה מלאכותית' }
   ]);
   // The three ways to point at what should go.
