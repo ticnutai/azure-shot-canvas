@@ -20,7 +20,7 @@
       <button data-tool="text" title="טקסט (T)">א</button>
       <button data-tool="blur" title="טשטוש מידע (B)">▦</button>
       <button data-tool="number" title="מספור שלבים (N)">①</button>
-      <button data-tool="erase" title="מחיקה חכמה (E) — מה שבמלבן נעלם, והמקום מתמלא ברקע שמסביב">⌦</button>
+      <button data-tool="erase" title="מחיקה חכמה (E) — במלבן, במברשת או בלחיצה על פריט, והמקום מתמלא ברקע שמסביב">⌦</button>
       <button data-command="undo" title="ביטול הסימון האחרון (Ctrl+Z)">↶</button>
       <button data-command="tool-keys" class="more" aria-expanded="false" title="הוספת כלים לסרגל, מקשים ועובי קו">＋</button>
       <button data-command="save-area" title="שמירת האזור לשימוש חוזר (מקשי 1–9 בפעם הבאה)">⊕</button>
@@ -48,6 +48,16 @@
       <button id="font-button" aria-haspopup="menu" aria-expanded="false" title="גופן"></button>
       <button id="bold-button" aria-pressed="true" title="טקסט מודגש"><b>מודגש</b></button>
       <div id="font-menu" role="menu" hidden></div>
+    </div>
+    <div class="erase-style" role="group" aria-label="מחיקה חכמה" hidden>
+      <div class="erase-modes" role="group" aria-label="איך מסמנים מה למחוק"></div>
+      <div class="erase-sizes" role="group" aria-label="עובי המברשת" hidden>
+        <button data-erase-size="small" title="מברשת דקה" aria-label="מברשת דקה"><i style="--d:6px"></i></button>
+        <button data-erase-size="medium" title="מברשת בינונית" aria-label="מברשת בינונית"><i style="--d:11px"></i></button>
+        <button data-erase-size="large" title="מברשת עבה" aria-label="מברשת עבה"><i style="--d:18px"></i></button>
+      </div>
+      <button id="erase-method-button" aria-haspopup="menu" aria-expanded="false" title="איך למלא את המקום שנמחק"></button>
+      <div id="erase-method-menu" role="menu" aria-label="איך למלא את המקום שנמחק" hidden></div>
     </div>
     <div class="dims" aria-label="מידות מדויקות בפיקסלים" title="מידות מדויקות בפיקסלים — הקלדה ואנטר">
       <label><span>רוחב</span><input data-dim="width" inputmode="numeric" aria-label="רוחב"></label>

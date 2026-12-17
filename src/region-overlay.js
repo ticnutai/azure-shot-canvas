@@ -7,6 +7,7 @@
   const geometry = window.AurumRegion;
   const markup = window.AurumMarkup;
   const shapeEdit = window.AurumShapeEdit;
+  const eraser = window.AurumSmartErase;
   const $ = (selector) => document.querySelector(selector);
   const frozen = $('#frozen');
   const marks = $('#marks');
@@ -23,6 +24,7 @@
   const LOUPE_ZOOM = 8;
   const HANDLE = 7;
   const SHAPE_HANDLE = 9;
+  const HOLD = 350; // a press this long on a mark's line (milliseconds) takes hold of the mark (the same in the editor)
   const HINTS = {
     capture: ['גררו לבחירת אזור', 'לחיצה על חלון או על חלק ממנו מצלמת אותו (שיפט: החלון כולו)', 'אנטר האזור הקודם', 'רווח המסך כולו', 'C קוד הצבע', 'אסקייפ ביטול'],
     record: ['גררו לבחירת אזור להקלטה', 'לחיצה על חלון מקליטה אותו', 'רווח המסך כולו', 'אסקייפ ביטול'],
@@ -44,8 +46,13 @@
   let shapes = [];
   let drawing = null;
   let adjusting = null; // { kind: 'move' | handle name, start, rect }
-  let activeShape = null; // the mark that shows its handles
+  let activeShape = null; // the current mark: colour, thickness, the arrow keys and Delete go to it
+  let chosen = false; // the current mark was chosen on purpose and shows its handles (a mark just drawn does not)
   let changingShape = null; // { kind: 'move' | handle name, start, base, before }
+  let press = null; // a press on a mark with a drawing tool, until it is clear what it is: { mark, start, point, time, tap, drag, timer }
+  let held = null; // the same press after it took hold of the mark, until the mark really moves
+  let aim = null; // erasing by a click: the place of the item under the pointer, shown before the click
+  let onToolbar = false; // the pointer is over the toolbar (which may cover part of the chosen area)
   let history = []; // the marks as they were before each change, for undo
   let shiftHeld = false;
 
@@ -112,8 +119,9 @@
       context.rect(selected.x, selected.y, selected.width, selected.height);
       context.clip();
       const scale = session.scale;
-      for (const shape of markup.inOrder(shapes)) markup.drawShape(context, shape, { frozen, scale, live: Boolean(changingShape) && shape === activeShape });
+      markup.drawShapes(context, shapes, { frozen, scale, changing: changingShape ? activeShape : null });
       if (drawing) markup.drawShape(context, drawing, { frozen, scale, live: true });
+      if (tool === 'erase') drawEraseGuides(context);
       context.restore();
     }
     if (focus) {
@@ -130,7 +138,8 @@
         context.strokeRect(x - HANDLE / 2, y - HANDLE / 2, HANDLE, HANDLE);
       }
     }
-    if (activeShape) drawShapeHandles(context);
+    noteBounds();
+    if (handlesLive()) drawShapeHandles(context);
     if (pointer && !selected) {
       context.strokeStyle = 'rgba(255, 211, 106, 0.85)';
       context.lineWidth = 1;
@@ -149,10 +158,38 @@
     placeToolbar();
   }
 
+  // With the erase tool (on this screen only): the places already erased, what a click would erase now, and the brush.
+  function drawEraseGuides(context) {
+    const frame = (rect, colour, width, dash) => {
+      context.strokeStyle = colour;
+      context.lineWidth = width;
+      context.setLineDash(dash);
+      context.strokeRect(rect.x, rect.y, rect.width, rect.height);
+    };
+    context.save();
+    for (const shape of shapes) if (shape.type === 'erase' && !(shape === activeShape && handlesLive())) frame(markup.boundsOf(shape), 'rgba(255,45,122,0.5)', 1, [3, 4]);
+    if (aim && !changingShape) {
+      context.fillStyle = 'rgba(255,45,122,0.1)';
+      context.fillRect(aim.x, aim.y, aim.width, aim.height);
+      frame(aim, '#ff2d7a', 1.5, [5, 3]);
+    }
+    if (eraseChoice.mode === 'brush' && pointer && !changingShape && !onToolbar && inside(pointer, selected)) {
+      // A light ring inside a dark one: seen on any picture.
+      context.setLineDash([]);
+      for (const [colour, width] of [['#0009', 2.5], ['#ffffff', 1]]) {
+        context.strokeStyle = colour;
+        context.lineWidth = width;
+        context.beginPath();
+        context.arc(pointer.x, pointer.y, eraseBrush() / 2, 0, Math.PI * 2);
+        context.stroke();
+      }
+    }
+    context.restore();
+  }
+
   // The chosen mark's frame and handles: on this screen only, never in the saved picture.
   function drawShapeHandles(context) {
     const box = shapeEdit.boundsOf(activeShape);
-    root.dataset.activeBounds = [box.x, box.y, box.width, box.height].map(Math.round).join(',');
     context.save();
     context.strokeStyle = '#2f80ed';
     context.lineWidth = 1;
@@ -305,11 +342,23 @@
     history.push(snapshot());
     shapes.push(shape);
   }
-  function chooseShape(shape) {
+  // Handles show, and take a press from any tool, on a mark chosen on purpose; with the move tool, on any current one.
+  const handlesLive = () => Boolean(activeShape) && (chosen || tool === 'move');
+  function noteBounds() {
+    if (!activeShape) { delete root.dataset.activeBounds; return; }
+    const { x, y, width, height } = shapeEdit.boundsOf(activeShape);
+    root.dataset.activeBounds = [x, y, width, height].map(Math.round).join(',');
+  }
+  // onPurpose: a tap on the mark, a hold, the move tool. A mark just drawn only becomes the current one: the next press
+  // draws again, also right beside it or on it.
+  function chooseShape(shape, { onPurpose = true } = {}) {
     activeShape = shape || null;
-    if (!activeShape) delete root.dataset.activeBounds;
+    chosen = Boolean(activeShape) && onPurpose;
+    noteBounds();
     root.dataset.activeShape = activeShape?.type || '';
     root.dataset.activeWidth = String(activeShape?.width || '');
+    root.dataset.activeHandles = String(handlesLive());
+    syncEraseStyle();
     schedule();
   }
   function startShapeChange(kind, point) {
@@ -319,10 +368,58 @@
   function endShapeChange() {
     const { before } = changingShape;
     changingShape = null;
+    held = null;
+    noteBounds();
     if (JSON.stringify(before) !== JSON.stringify(shapes)) history.push(before);
     syncToolbar();
     schedule();
   }
+
+  // ---- A press on a mark with a drawing tool ----------------------------------------------------------------
+  // What it means is known only a moment later: moving draws (a new mark may start on an old one), letting go at once
+  // chooses the mark, and staying still a third of a second takes hold of it, to move it.
+  //   tap:  'choose' the mark · 'place' a new text or number there · 'erase' the item there
+  //   drag: 'draw' from the press on · 'place' (a small slip of the hand is still a click) · 'move' the mark at once
+  function waitPress(mark, event, { tap = 'choose', drag = 'draw', hold = true } = {}) {
+    press = { mark, start: pointer, point: clampToSelection(pointer), time: event.timeStamp, tap, drag, timer: hold ? setTimeout(takeHold, HOLD) : 0 };
+    pressBegan('לחיצה על סימון');
+  }
+  function takePress() {
+    const taken = press;
+    if (taken) clearTimeout(taken.timer);
+    press = null;
+    return taken;
+  }
+  function takeHold() {
+    if (!press || !session || finished) return;
+    const taken = takePress();
+    pressEnded('החזקה');
+    grabMark(taken.mark, pointer);
+    held = taken;
+  }
+  // A busy page may hear of the movement (or of the release) only after the hold was due. By the events' own times it was
+  // a quick drag, or a click: the mark goes back as it was, and the press is what it really was.
+  const heldTooSoon = (event) => Boolean(held && changingShape) && event.timeStamp - held.time < HOLD;
+  function dropHold() {
+    const taken = held;
+    Object.assign(activeShape, changingShape.base);
+    changingShape = null;
+    held = null;
+    return taken;
+  }
+  function grabMark(mark, from) {
+    chooseShape(mark);
+    setCursor('grabbing');
+    startShapeChange('move', from);
+    schedule();
+  }
+  // Anything that cuts a press short (another tool, undo, a new capture): nothing comes of it, and no mark stays tied to
+  // the mouse.
+  function dropPress() {
+    if (takePress()) pressEnded('בוטלה');
+    if (changingShape) endShapeChange();
+  }
+
   // חיצי המקלדת: הסימון שנבחר זז בנקודה אחת (עם שיפט: עשר). רצף לחיצות נחשב לשינוי אחד בביטול.
   let lastNudge = 0;
   function nudgeActiveShape(dx, dy) {
@@ -330,21 +427,29 @@
     if (now - lastNudge > 700) history.push(snapshot());
     lastNudge = now;
     Object.assign(activeShape, shapeEdit.moveShape(shapeEdit.clone(activeShape), dx, dy, selected));
-    root.dataset.activeBounds = (() => { const b = shapeEdit.boundsOf(activeShape); return [b.x, b.y, b.width, b.height].map(Math.round).join(','); })();
+    noteBounds();
     syncToolbar();
+    planAim();
     schedule();
   }
 
   function deleteActiveShape() {
+    dropPress();
     history.push(snapshot());
     shapes = shapes.filter((shape) => shape !== activeShape);
     chooseShape(null);
     syncToolbar();
+    planAim();
   }
   function pressEscape() {
     if (listeningTool) return takeToolKey({ key: 'Escape', code: 'Escape' });
     if (!keysPanel.hidden) return closeToolKeys();
     if (!fontMenu.hidden) { fontMenu.hidden = true; return syncTextStyle(); }
+    if (!eraseMenu.hidden) return toggleEraseMenu(false);
+    // In the middle of a press: only what it was doing is dropped, and a mark being moved goes back to its place.
+    if (press) { dropPress(); return updateCursor(); }
+    if (changingShape) { Object.assign(activeShape, changingShape.base); dropPress(); return updateCursor(); }
+    if (drawing) { drawing = null; pressEnded('בוטלה'); return schedule(); }
     if (textAt) { textAt = null; textInput.hidden = true; return schedule(); }
     if (activeShape) return chooseShape(null);
     cancel();
@@ -360,7 +465,7 @@
     let base = null;
     let editable = null;
     if (shapes.length) {
-      await markup.settled?.();
+      await markup.settled?.(shapes, { frozen, scale: session.scale });
       const pixels = geometry.toImagePixels(rect, session.scale, { width: frozen.width, height: frozen.height });
       png = await markup.renderSelection({ frozen, scale: session.scale, rect, pixels, shapes });
       // Kept with the capture so the editor opens these marks as items that can still be moved and resized.
@@ -435,6 +540,158 @@
     item.style.fontFamily = `"${name}", "Segoe UI", sans-serif`;
     item.textContent = label;
     fontMenu.append(item);
+  }
+
+  // ---- Smart erase: how to point at what should go, and how to fill its place ------------------------------
+  // One tool: a box, a brush, or a click on an item (a word, an icon, a button). Like the font list, the list of ways to
+  // fill is drawn inside this window.
+  const ERASE_SAVED = 'aurum-region-erase';
+  const ERASE_SIZES = { small: 12, medium: 22, large: 40 }; // the brush, in screen points
+  const eraseChoice = (() => {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(ERASE_SAVED) || 'null'); } catch {}
+    const one = (list, value, usual) => (list.includes(value) ? value : usual);
+    return {
+      mode: one(eraser.MODES.map(({ id }) => id), saved?.mode, 'rect'),
+      method: one(eraser.METHODS.map(({ id }) => id), saved?.method, 'auto'),
+      size: one(Object.keys(ERASE_SIZES), saved?.size, 'medium')
+    };
+  })();
+  const eraseBrush = () => ERASE_SIZES[eraseChoice.size];
+  const eraseBox = toolbar.querySelector('.erase-style');
+  const eraseMethodButton = $('#erase-method-button');
+  const eraseMenu = $('#erase-method-menu');
+  for (const { id, label, title } of eraser.MODES) {
+    const button = Object.assign(document.createElement('button'), { textContent: label, title });
+    button.dataset.eraseMode = id;
+    eraseBox.querySelector('.erase-modes').append(button);
+  }
+  for (const { id, label } of eraser.METHODS) {
+    const item = Object.assign(document.createElement('button'), { textContent: label });
+    item.dataset.eraseMethod = id;
+    item.setAttribute('role', 'menuitemradio');
+    eraseMenu.append(item);
+  }
+  // The way to fill shown on the button: of the current erased place, or of the next ones.
+  const eraseMethod = () => (activeShape?.type === 'erase' ? activeShape.method || 'auto' : eraseChoice.method);
+  function syncEraseStyle() {
+    eraseBox.hidden = tool !== 'erase' && activeShape?.type !== 'erase';
+    if (eraseBox.hidden) eraseMenu.hidden = true;
+    for (const button of eraseBox.querySelectorAll('[data-erase-mode]')) button.setAttribute('aria-pressed', String(tool === 'erase' && button.dataset.eraseMode === eraseChoice.mode));
+    for (const button of eraseBox.querySelectorAll('[data-erase-size]')) button.setAttribute('aria-pressed', String(button.dataset.eraseSize === eraseChoice.size));
+    for (const item of eraseMenu.querySelectorAll('[data-erase-method]')) item.setAttribute('aria-checked', String(item.dataset.eraseMethod === eraseMethod()));
+    eraseBox.querySelector('.erase-sizes').hidden = tool !== 'erase' || eraseChoice.mode !== 'brush';
+    eraseMethodButton.textContent = `מילוי: ${eraser.METHODS.find(({ id }) => id === eraseMethod()).label} ▾`;
+    eraseMethodButton.setAttribute('aria-expanded', String(!eraseMenu.hidden));
+    root.dataset.eraseMode = eraseChoice.mode;
+    root.dataset.eraseMethod = eraseMethod();
+  }
+  const saveEraseChoice = () => { try { localStorage.setItem(ERASE_SAVED, JSON.stringify(eraseChoice)); } catch {} };
+  // Artificial intelligence works here only with the model already on this computer (it is downloaded from the editor).
+  async function refreshEraseAi() {
+    const state = await window.AurumAiErase?.status?.().catch(() => null);
+    const item = eraseMenu.querySelector('[data-erase-method="ai"]');
+    item.disabled = !state?.ready;
+    item.title = state?.ready ? 'לתמונות, לאנשים ולחפצים' : 'קודם מורידים את המודל בעורך';
+    // Chosen once and since then removed from this computer: the next places are filled by the plain ways.
+    if (item.disabled && eraseChoice.method === 'ai') { eraseChoice.method = 'auto'; syncEraseStyle(); }
+  }
+  function toggleEraseMenu(open = eraseMenu.hidden) {
+    eraseMenu.hidden = !open;
+    if (open) {
+      if (!keysPanel.hidden) closeToolKeys();
+      refreshEraseAi();
+      const below = toolbar.getBoundingClientRect().top < 240;
+      eraseMenu.style.top = below ? '100%' : '';
+      eraseMenu.style.bottom = below ? '' : '100%';
+    }
+    syncEraseStyle();
+  }
+  function chooseEraseMode(mode) {
+    eraseChoice.mode = mode;
+    saveEraseChoice();
+    clearAim();
+    if (tool !== 'erase') setTool('erase');
+    syncEraseStyle();
+    planAim();
+    schedule();
+  }
+  // The erase key again: the next way to point.
+  function nextEraseMode() {
+    const at = eraser.MODES.findIndex(({ id }) => id === eraseChoice.mode);
+    const next = eraser.MODES[(at + 1) % eraser.MODES.length];
+    dropPress();
+    chooseEraseMode(next.id);
+    showNote(`מחיקה חכמה: ${next.label}`);
+  }
+  // Also fills the current erased place again, the other way.
+  function chooseEraseMethod(method) {
+    eraseMenu.hidden = true;
+    eraseChoice.method = method;
+    saveEraseChoice();
+    if (activeShape?.type === 'erase' && (activeShape.method || 'auto') !== method) { history.push(snapshot()); activeShape.method = method; }
+    syncToolbar();
+    clearAim();
+    planAim();
+    schedule();
+  }
+
+  // The item under a point, on the picture with what was erased already gone: its place in screen points, cut to the
+  // chosen area. line: the whole line of text.
+  function itemAt(point, line) {
+    const { scale } = session;
+    const x = Math.min(frozen.width - 1, Math.floor(point.x * scale));
+    const y = Math.min(frozen.height - 1, Math.floor(point.y * scale));
+    const part = eraser.elementWindow(x, y, frozen.width, frozen.height, scale);
+    const image = markup.pictureData(part, shapes.filter((shape) => shape.type === 'erase'), { frozen, scale });
+    const found = eraser.elementAt(image, x - part.x, y - part.y, { density: scale, line, more: part.more });
+    const rect = found && geometry.clipRect({ x: (found.x + part.x) / scale, y: (found.y + part.y) / scale, width: found.width / scale, height: found.height / scale }, selected);
+    return rect && rect.width >= 4 && rect.height >= 4 ? rect : null;
+  }
+  // What a click would erase is outlined once the pointer rests on it.
+  let aimTimer = 0;
+  function setAim(rect) {
+    aim = rect;
+    root.dataset.eraseAim = rect ? [rect.x, rect.y, rect.width, rect.height].map(Math.round).join(',') : '';
+  }
+  function clearAim() {
+    clearTimeout(aimTimer);
+    if (aim) schedule();
+    setAim(null);
+  }
+  const aiming = () => Boolean(session && !finished && selected && tool === 'erase' && eraseChoice.mode === 'tap' && pointer && !onToolbar && inside(pointer, selected) && !press && !drawing && !changingShape && !adjusting);
+  function planAim() {
+    clearTimeout(aimTimer);
+    if (!aiming()) { if (aim && !press && !drawing) clearAim(); return; }
+    // Off the outlined item: its outline goes at once, the next one comes when the pointer rests.
+    if (aim && !inside(pointer, aim)) { setAim(null); schedule(); }
+    aimTimer = setTimeout(() => {
+      if (!aiming()) return;
+      setAim(shapeEdit.markAt(shapes, pointer) || shapeEdit.areaAt(shapes.filter((shape) => shape.type === 'blur'), pointer) ? null : itemAt(pointer, shiftHeld));
+      schedule();
+    }, 50);
+  }
+  // A click with the erase tool on an item: it goes. On a plain place: an erased place that is there is chosen (to move
+  // it, stretch it or fill it another way). Another click on the same place takes what was under the item — but not the
+  // second half of a double click, which must not erase more than was meant.
+  let lastItem = { time: 0, point: null };
+  function eraseItem(point, line) {
+    const quick = performance.now() - lastItem.time < 350 && !geometry.isDrag(lastItem.point, point);
+    lastItem = { time: performance.now(), point };
+    if (quick) return;
+    const rect = itemAt(point, line);
+    if (rect) {
+      const shape = { type: 'erase', method: eraseChoice.method, from: { x: rect.x, y: rect.y }, to: { x: rect.x + rect.width, y: rect.y + rect.height } };
+      addShape(shape);
+      chooseShape(shape, { onPurpose: false });
+    } else {
+      const place = shapeEdit.areaAt(shapes, point, { erase: true });
+      chooseShape(place);
+      if (!place) showNote('לא נמצא כאן פריט ברור · אפשר לסמן במלבן או במברשת');
+    }
+    syncToolbar();
+    clearAim();
+    planAim();
   }
 
   // ---- Tools, keys and settings: a panel in this window (the "+" icon, or a right-click on a tool) -----------
@@ -583,10 +840,9 @@
     const panelBox = keysPanel.getBoundingClientRect();
     if (event.clientY < panelBox.top + 30) keysPanel.scrollTop -= 12;
     else if (event.clientY > panelBox.bottom - 30) keysPanel.scrollTop += 12;
-    const before = [...rowsBox.querySelectorAll('.tool-row')].filter((row) => row !== line).find((row) => {
-      const box = row.getBoundingClientRect();
-      return event.clientY < box.top + box.height / 2;
-    }) || null;
+    // By where the rows are, not by where they are shown while they still slide aside.
+    const top = rowsBox.getBoundingClientRect().top - rowsBox.offsetTop;
+    const before = [...rowsBox.querySelectorAll('.tool-row')].filter((row) => row !== line).find((row) => event.clientY < top + row.offsetTop + row.offsetHeight / 2) || null;
     if (before !== line.nextElementSibling) slideRows(() => rowsBox.insertBefore(line, before));
   }
   function endRowDrag(keep) {
@@ -665,6 +921,8 @@
   }
   function openToolKeys(tool = null) {
     fontMenu.hidden = true;
+    eraseMenu.hidden = true;
+    syncEraseStyle();
     keysPanel.hidden = false;
     keysIcon.setAttribute('aria-expanded', 'true');
     placePanel();
@@ -707,20 +965,33 @@
     textStyleBox.hidden = tool !== 'text';
     if (tool !== 'text') fontMenu.hidden = true;
     syncTextStyle();
+    syncEraseStyle();
+    root.dataset.activeHandles = String(handlesLive());
     document.body.dataset.tool = tool;
   }
   function setTool(name) {
     commitText();
+    dropPress();
+    eraseMenu.hidden = true;
+    // A drawing tool starts with no mark chosen; the move tool shows the handles of the mark just drawn.
     if (name !== 'move') chooseShape(null);
+    else chosen = Boolean(activeShape);
     tool = name;
+    clearAim();
+    planAim();
     syncToolbar();
+    updateCursor();
     schedule();
   }
   function undo() {
     commitText();
+    dropPress();
+    clearAim();
     if (history.length) shapes = history.pop();
+    lastItem.time = 0;
     chooseShape(null);
     syncToolbar();
+    planAim();
     schedule();
   }
   toolbar.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -743,6 +1014,10 @@
     if (button === fontButton) return toggleFontMenu();
     if (button === boldButton) return changeTextStyle({ bold: !textChoice.bold });
     if (button.dataset.font) { fontMenu.hidden = true; return changeTextStyle({ font: button.dataset.font }); }
+    if (button === eraseMethodButton) return toggleEraseMenu();
+    if (button.dataset.eraseMethod) return chooseEraseMethod(button.dataset.eraseMethod);
+    if (button.dataset.eraseMode) return chooseEraseMode(button.dataset.eraseMode);
+    if (button.dataset.eraseSize) { eraseChoice.size = button.dataset.eraseSize; saveEraseChoice(); syncEraseStyle(); return schedule(); }
     if (button.dataset.tool) setTool(button.dataset.tool);
     else if (button.dataset.color) {
       color = button.dataset.color;
@@ -818,20 +1093,105 @@
     y: Math.min(Math.max(0, event.clientY), session.height)
   });
   const CURSORS = { n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' };
+  function setCursor(look) {
+    document.body.style.cursor = look;
+    root.dataset.pointerCursor = document.body.style.cursor.startsWith('url(') ? 'picture' : document.body.style.cursor;
+  }
+  // How the pointer looks between presses. With a drawing tool it is the drawing pointer everywhere, also over marks (a
+  // drag draws there too); only a handle that shows changes it.
+  function updateCursor() {
+    if (!session || !selected || !pointer || adjusting || drawing || changingShape || press) return;
+    const shapeHandle = handlesLive() && shapeEdit.handleAt(activeShape, pointer);
+    const handle = handleAt(pointer);
+    // The end of a line: an arrow along the line (it is pulled longer or shorter there), never a hand.
+    setCursor(shapeHandle ? CURSORS[shapeHandle] || (shapeEdit.isLine(activeShape) ? cursorLook.lineEnd(activeShape.from, activeShape.to) : 'move')
+      : handle ? CURSORS[handle]
+        : tool === 'move' && inside(pointer, selected) ? (shapes.length && !shapeEdit.shapeAt(shapes, pointer) ? 'default' : 'move')
+          : tool === 'text' ? 'text' : baseCursor());
+  }
+
+  // ---- Drawing --------------------------------------------------------------------------------------------
+  function placeMark(point) {
+    chooseShape(null);
+    if (tool === 'text') return startText(point);
+    addShape({ type: 'number', color, from: point, number: Math.max(0, ...shapes.filter((shape) => shape.type === 'number').map((shape) => shape.number)) + 1 });
+    syncToolbar();
+    schedule();
+  }
+  // outside: the press began beyond the area (it draws from the nearest edge, but a click there is nothing).
+  function beginDrawing(point, outside = false) {
+    chooseShape(null);
+    if (tool === 'erase') {
+      const { mode, method } = eraseChoice;
+      drawing = mode === 'brush' ? { type: 'erase', method, brushing: true, brush: eraseBrush(), points: [point], outside } : { type: 'erase', method, from: point, to: point, outside };
+    } else drawing = tool === 'pen' || tool === 'smartpen' ? { type: 'pen', color, points: [point] } : { type: tool, color, from: point, to: point };
+    if (tool === 'smartpen') drawing.smart = true;
+    if (markup.STROKED.has(tool)) drawing.width = strokeWidth();
+    pressBegan('ציור סימון');
+    schedule();
+  }
+  // What was drawn, as a mark of its own: the erasing brush's line becomes an erased place with a box around it.
+  function finishedDrawing(drawn) {
+    if (drawn.type !== 'erase') return drawn;
+    const { method, from, to } = drawn;
+    if (!drawn.brushing) return { type: 'erase', method, from, to };
+    const { box, stroke } = eraser.strokeOf(drawn.points, drawn.brush);
+    return { type: 'erase', method, from: { x: box.x, y: box.y }, to: { x: box.x + box.width, y: box.y + box.height }, stroke };
+  }
+  function pressWithTool(event) {
+    const within = inside(pointer, selected);
+    if (tool === 'text' || tool === 'number') {
+      if (!within) return;
+      // Text and numbers are placed by a click, not drawn: one that is already there is chosen by a click and moved by
+      // dragging. On any other mark a click still adds a new one, so a number can sit right on a box's side.
+      const same = shapeEdit.markAt(shapes.filter((shape) => shape.type === tool), pointer);
+      if (same) return waitPress(same, event, { drag: 'move' });
+      const other = shapeEdit.markAt(shapes, pointer);
+      return other ? waitPress(other, event, { tap: 'place', drag: 'place' }) : placeMark(pointer);
+    }
+    const mark = within && shapeEdit.markAt(shapes, pointer);
+    if (mark) return waitPress(mark, event);
+    // An area (highlighter, blur, an erased place) is drawn over; a click chooses it, and only once chosen can it be
+    // taken hold of. When items are erased by a click, the click is first of all for the item under it.
+    const area = within && shapeEdit.areaAt(shapes, pointer, { erase: tool === 'erase' });
+    if (area) return waitPress(area, event, { tap: tool === 'erase' && eraseChoice.mode === 'tap' && area.type !== 'blur' ? 'erase' : 'choose', hold: area === activeShape && handlesLive() });
+    // A press that starts outside the area draws too, from the nearest edge of the area.
+    beginDrawing(clampToSelection(pointer), !within);
+  }
+  // The waiting press moved: it draws from where it began, or moves the mark.
+  function dragPress() {
+    if (press.drag === 'place') { clearTimeout(press.timer); return; }
+    const { mark, start, point, drag } = takePress();
+    pressEnded('זזה');
+    if (drag === 'move') grabMark(mark, start);
+    else beginDrawing(point);
+  }
 
   window.addEventListener('pointermove', (event) => {
     if (!session || finished) return;
     // The button is up but its release never arrived (Windows took the pointer away, or a second button was involved):
     // this is the release, or the mark would keep following the mouse.
-    if (event.isTrusted && !(event.buttons & 1) && (drawing || adjusting || dragStart || changingShape)) release(pointer || pointFrom(event), event, 'בלי כפתור');
+    if (event.isTrusted && !(event.buttons & 1) && (drawing || adjusting || dragStart || changingShape || press)) release(pointer || pointFrom(event), event, 'בלי כפתור');
     pointer = pointFrom(event);
     if (pressInfo) pressInfo.moves += 1;
     shiftHeld = event.shiftKey;
+    onToolbar = event.target instanceof Node && toolbar.contains(event.target);
     if (dragStart) dragEnd = pointer;
+    if (press && geometry.isDrag(press.start, pointer)) dragPress();
+    else if (held && geometry.isDrag(held.start, pointer)) {
+      if (held.drag !== 'move' && heldTooSoon(event)) {
+        const taken = dropHold();
+        pressEnded('זזה');
+        if (taken.drag === 'draw') beginDrawing(taken.point);
+        else { press = { ...taken, timer: 0 }; pressBegan('לחיצה על סימון'); }
+      }
+      held = null;
+    }
     if (drawing) {
       const point = clampToSelection(pointer);
-      if (drawing.type === 'pen') drawing.points.push(point);
+      if (drawing.points) drawing.points.push(point);
       else drawing.to = point;
+      if (aim && geometry.isDrag(drawing.points?.[0] || drawing.from, point)) clearAim();
     }
     if (changingShape) {
       if (changingShape.kind === 'move') Object.assign(activeShape, shapeEdit.moveShape(changingShape.base, pointer.x - changingShape.start.x, pointer.y - changingShape.start.y, selected));
@@ -856,17 +1216,8 @@
       }
       selected = { x, y, width, height };
     }
-    if (selected && !adjusting && !drawing && !changingShape) {
-      const shapeHandle = activeShape && shapeEdit.handleAt(activeShape, pointer);
-      const handle = handleAt(pointer);
-      // The end of a line: an arrow along the line (it is pulled longer or shorter there), never a hand.
-      document.body.style.cursor = shapeHandle ? CURSORS[shapeHandle] || (shapeEdit.isLine(activeShape) ? cursorLook.lineEnd(activeShape.from, activeShape.to) : 'move')
-        : handle ? CURSORS[handle]
-          : tool !== 'move' && ((activeShape && shapeEdit.shapeAt([activeShape], pointer)) || (inside(pointer, selected) && shapeEdit.grabbableAt(shapes, pointer))) ? 'move'
-            : tool === 'move' && inside(pointer, selected) ? (shapes.length && !shapeEdit.shapeAt(shapes, pointer) ? 'default' : 'move')
-              : tool === 'text' ? 'text' : baseCursor();
-      root.dataset.pointerCursor = document.body.style.cursor.startsWith('url(') ? 'picture' : document.body.style.cursor;
-    }
+    updateCursor();
+    planAim();
     const hintBox = hint.getBoundingClientRect();
     document.body.dataset.nearHint = String(pointer.y < hintBox.bottom + 30 && pointer.x > hintBox.left - 30 && pointer.x < hintBox.right + 30);
     schedule();
@@ -886,48 +1237,21 @@
     document.body.setPointerCapture?.(event.pointerId);
     if (selected) {
       commitText();
-      const shapeHandle = activeShape && shapeEdit.handleAt(activeShape, pointer);
+      const shapeHandle = handlesLive() && shapeEdit.handleAt(activeShape, pointer);
       if (shapeHandle) return startShapeChange(shapeHandle, pointer);
-      // A press on a drawn mark grabs it from any tool (not only the move tool): the chosen one anywhere on it, any
-      // other on its line or outline.
-      if (tool !== 'move') {
-        const grab = activeShape && shapeEdit.shapeAt([activeShape], pointer) ? activeShape : inside(pointer, selected) && shapeEdit.grabbableAt(shapes, pointer);
-        if (grab) { if (grab !== activeShape) chooseShape(grab); return startShapeChange('move', pointer); }
-      }
       const handle = handleAt(pointer);
       if (handle) { adjusting = { kind: handle, start: pointer, rect: { ...selected } }; pressBegan('ידית של האזור'); return; }
-      if (tool === 'move') {
-        const hit = inside(pointer, selected) && shapeEdit.shapeAt(shapes, pointer);
-        if (hit) { chooseShape(hit); return startShapeChange('move', pointer); }
-        chooseShape(null);
-        if (inside(pointer, selected)) { adjusting = { kind: 'move', start: pointer, rect: { ...selected } }; pressBegan('הזזת האזור'); return; }
-        // Outside the selection with the move tool: start over with a new area, unless there are marks, which one
-        // stray click must not lose (Escape starts over).
-        if (shapes.length) return;
-        selected = null;
-        document.body.dataset.editing = 'false';
-        syncToolbar();
-      } else {
-        const point = clampToSelection(pointer);
-        if (tool === 'text' || tool === 'number') {
-          if (!inside(pointer, selected)) return;
-          // A click on a mark of the same kind chooses it, and it can be dragged; anywhere else adds a new one.
-          const same = shapeEdit.shapeAt(shapes.filter((shape) => shape.type === tool), pointer);
-          if (same) { chooseShape(same); return startShapeChange('move', pointer); }
-          chooseShape(null);
-          if (tool === 'text') return startText(point);
-          addShape({ type: 'number', color, from: point, number: Math.max(0, ...shapes.filter((shape) => shape.type === 'number').map((shape) => shape.number)) + 1 });
-          syncToolbar();
-          return schedule();
-        }
-        // A press that starts outside the area draws too, from the nearest edge of the area.
-        chooseShape(null);
-        drawing = tool === 'pen' || tool === 'smartpen' ? { type: 'pen', color, points: [point] } : { type: tool, color, from: point, to: point };
-        if (tool === 'smartpen') drawing.smart = true;
-        if (markup.STROKED.has(tool)) drawing.width = strokeWidth();
-        pressBegan('ציור סימון');
-        return schedule();
-      }
+      if (tool !== 'move') return pressWithTool(event);
+      const hit = inside(pointer, selected) && shapeEdit.shapeAt(shapes, pointer);
+      if (hit) { chooseShape(hit); return startShapeChange('move', pointer); }
+      chooseShape(null);
+      if (inside(pointer, selected)) { adjusting = { kind: 'move', start: pointer, rect: { ...selected } }; pressBegan('הזזת האזור'); return; }
+      // Outside the selection with the move tool: start over with a new area, unless there are marks, which one
+      // stray click must not lose (Escape starts over).
+      if (shapes.length) return;
+      selected = null;
+      document.body.dataset.editing = 'false';
+      syncToolbar();
     }
     dragStart = pointer;
     dragEnd = pointer;
@@ -938,10 +1262,28 @@
 
   function release(point, event, how = 'רגיל') {
     pressEnded(how);
-    if (changingShape) return endShapeChange();
+    if (press || heldTooSoon(event)) {
+      const { mark, point: at, tap } = press ? takePress() : dropHold();
+      if (tap === 'place') placeMark(at);
+      else if (tap === 'erase') eraseItem(at, event.shiftKey);
+      else chooseShape(mark);
+      syncToolbar();
+      updateCursor();
+      return schedule();
+    }
+    if (changingShape) { endShapeChange(); return updateCursor(); }
     if (drawing) {
-      let done = drawing;
+      const drawn = drawing;
       drawing = null;
+      if (drawn.type === 'erase') {
+        // When items are erased by a click, a small slip of the hand is still a click, and not a tiny box.
+        const byClick = !drawn.brushing && eraseChoice.mode === 'tap';
+        const first = drawn.points?.[0] || drawn.from;
+        const still = !(drawn.points || [drawn.to]).some((spot) => Math.max(Math.abs(spot.x - first.x), Math.abs(spot.y - first.y)) >= (byClick ? 10 : geometry.MIN_DRAG));
+        if (still && drawn.outside) return schedule();
+        if (still && byClick) { eraseItem(first, event.shiftKey); updateCursor(); return schedule(); }
+      }
+      let done = finishedDrawing(drawn);
       // העט החכם: קו, עיגול או מלבן כשהציור קרוב לאחד מהם; אחרת נשאר כמו שצויר
       if (done.smart) {
         const shape = window.AurumShapeRecognize?.recognize(done.points);
@@ -950,10 +1292,11 @@
         else done = shape ? { ...shape, color: done.color, width: done.width } : { type: 'pen', color: done.color, width: done.width, points: done.points };
         root.dataset.lastSmartShape = shape ? shape.type : 'pen';
       }
-      if (markup.isMeaningful(done)) { addShape(done); chooseShape(done); }
-      // A click and not a drawing: it chooses the mark under it.
-      else chooseShape(shapeEdit.shapeAt(shapes, point));
+      // The new mark is the current one (colour, thickness, the arrow keys), without handles: the next press draws.
+      if (markup.isMeaningful(done)) { addShape(done); chooseShape(done, { onPurpose: false }); }
       syncToolbar();
+      updateCursor();
+      planAim();
       return schedule();
     }
     if (adjusting) { adjusting = null; return schedule(); }
@@ -977,8 +1320,10 @@
   window.addEventListener('pointercancel', () => {
     if (!session || finished) return;
     pressEnded('המערכת ביטלה');
+    takePress();
     if (changingShape) endShapeChange();
-    if (drawing && markup.isMeaningful(drawing)) addShape(drawing);
+    const done = drawing && finishedDrawing(drawing);
+    if (done && markup.isMeaningful(done)) addShape(done);
     drawing = null;
     adjusting = null;
     dragStart = null;
@@ -1013,7 +1358,13 @@
       if (event.ctrlKey && event.code === 'KeyZ') { event.preventDefault(); return undo(); }
       if (event.ctrlKey && event.code === 'KeyE') { event.preventDefault(); return finish(selected, 'edit'); }
       const keyedTool = event.ctrlKey ? null : toolKeys.toolForKey(keyMap, event.code);
-      if (keyedTool) { event.preventDefault(); return setTool(keyedTool); }
+      if (keyedTool) {
+        event.preventDefault();
+        // Held down, the key repeats by itself: only a press of its own goes on to the next way of erasing.
+        if (keyedTool !== 'erase' || tool !== 'erase') return setTool(keyedTool);
+        return event.repeat ? undefined : nextEraseMode();
+      }
+      if (event.key === 'Shift') planAim();
       return;
     }
     if (event.key === 'Enter' && session.last && session.purpose === 'capture') { event.preventDefault(); return choose(session.last); }
@@ -1039,7 +1390,11 @@
     }
     schedule();
   });
-  window.addEventListener('keyup', (event) => { shiftHeld = event.shiftKey; schedule(); });
+  window.addEventListener('keyup', (event) => {
+    shiftHeld = event.shiftKey;
+    if (event.key === 'Shift') planAim();
+    schedule();
+  });
 
   // ---- Session start ------------------------------------------------------------------------------------
   function renderHint(purpose, savedCount = 0) {
@@ -1063,6 +1418,8 @@
     selected = null;
     shapes = [];
     history = [];
+    takePress();
+    held = null;
     changingShape = null;
     pressInfo = null;
     drawing = null;
@@ -1071,8 +1428,12 @@
     textInput.hidden = true;
     tool = 'move';
     chooseShape(null);
+    clearAim();
+    markup.forgetErased();
     closeToolKeys();
     fontMenu.hidden = true;
+    eraseMenu.hidden = true;
+    refreshEraseAi();
     pointer = data.pointer || null;
     document.body.dataset.dragging = 'false';
     document.body.dataset.editing = 'false';
@@ -1100,11 +1461,18 @@
   // screens). The next start draws them again at full size.
   api.onRelease?.(() => {
     flushJournal();
+    takePress();
+    clearTimeout(aimTimer);
+    setAim(null);
+    markup.forgetErased();
     session = null;
     shapes = [];
     history = [];
     activeShape = null;
+    chosen = false;
     changingShape = null;
+    held = null;
+    drawing = null;
     frozen.width = 0;
     frozen.height = 0;
     marks.width = 0;

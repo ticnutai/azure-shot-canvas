@@ -1,6 +1,7 @@
 // A small bar that floats next to the chosen item in the image editor (like the one on the frozen screen): colours,
-// thickness (or text size), duplicate, bring to front and delete, without reaching for the side panel. It hides while
-// the item is dragged, stretched or its text is being typed, and comes back when that ends.
+// thickness (or text size), duplicate, bring to front and delete, without reaching for the side panel. For an erased place:
+// how it is filled, and bringing back what was there. It hides while the item is dragged, stretched or its text is being
+// typed, and comes back when that ends.
 (() => {
   const COLORS = ['#f13c50', '#ff8a00', '#ffc929', '#27ae60', '#16b8c9', '#2f80ed', '#8e44ad', '#ff4fa3', '#111111', '#ffffff'];
   const bar = document.createElement('div');
@@ -10,6 +11,7 @@
   bar.setAttribute('role', 'toolbar');
   bar.setAttribute('aria-label', 'עריכת הפריט שנבחר');
   bar.innerHTML = `
+    <label class="float-erase"><span>מילוי</span><select data-float-erase title="איך למלא את המקום שנמחק">${(window.AurumSmartErase?.METHODS || []).map(({ id, label }) => `<option value="${id}">${label}</option>`).join('')}<option value="own" hidden>צבע משלי</option></select></label>
     <div class="float-colors">${COLORS.map((color) => `<button type="button" class="float-swatch" data-float-color="${color}" style="--swatch:${color}" title="צבע"></button>`).join('')}
       <label class="float-swatch float-custom" title="צבע אחר"><input type="color" data-float-custom value="#f13c50"></label></div>
     <span class="float-sep"></span>
@@ -17,7 +19,8 @@
     <span class="float-sep"></span>
     <button type="button" class="float-action" data-float-action="duplicate" title="שכפול (Ctrl+D)">⧉</button>
     <button type="button" class="float-action" data-float-action="front" title="הבאה לחזית">⬆</button>
-    <button type="button" class="float-action float-delete" data-float-action="delete" title="מחיקה (Delete)">🗑</button>`;
+    <button type="button" class="float-action float-delete" data-float-action="delete" title="מחיקה (Delete)">🗑</button>
+    <button type="button" class="float-restore" data-float-action="restore" title="מה שהיה במקום חוזר (Delete)">↺ ביטול המחיקה</button>`;
   document.body.append(bar);
 
   let engine = null;
@@ -54,6 +57,9 @@
     if (!target) { bar.hidden = true; return; }
     bar.hidden = false;
     bar.dataset.kind = kindOf(object);
+    const fill = bar.querySelector('[data-float-erase]');
+    if (object.eraseSpec && document.activeElement !== fill) fill.value = object.eraseSpec.color ? 'own' : object.eraseSpec.method;
+    fill.disabled = !object.eraseSpec;
     bar.querySelector('[data-float-value]').textContent = String(sizeOf(object));
     const color = engine.colorOf(object);
     bar.querySelectorAll('[data-float-color]').forEach((button) => button.classList.toggle('active', String(color).toLowerCase() === button.dataset.floatColor));
@@ -96,13 +102,21 @@
     const action = event.target.closest('[data-float-action]')?.dataset.floatAction;
     if (action === 'duplicate') engine.duplicateSelected().then(schedule);
     if (action === 'front') { engine.moveLayer('front'); schedule(); }
-    if (action === 'delete') { engine.deleteSelected(); bar.hidden = true; }
+    if (action === 'delete' || action === 'restore') { engine.deleteSelected(); bar.hidden = true; }
   });
   bar.querySelector('[data-float-custom]').addEventListener('input', (event) => {
     const object = active();
     if (!object) return;
     const color = event.target.value;
     applyStyle(kindOf(object) === 'highlight' ? { stroke: color, fill: color } : { stroke: color });
+  });
+
+  // Another way to fill the chosen erased place. When it cannot be used (its model is not here), the old one is shown again.
+  bar.querySelector('[data-float-erase]').addEventListener('change', async (event) => {
+    const select = event.target;
+    await engine?.setErase({ method: select.value, color: null });
+    select.blur();
+    schedule();
   });
 
   // Called each time the editor makes a new canvas.

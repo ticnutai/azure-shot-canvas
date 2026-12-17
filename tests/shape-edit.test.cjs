@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { boundsOf, grabbableAt, handleAt, handlesOf, moveShape, resizeShape, shapeAt } = require('../src/region-shape-edit.js');
+const { areaAt, boundsOf, handleAt, handlesOf, markAt, moveShape, resizeShape, shapeAt } = require('../src/region-shape-edit.js');
+const { strokeOf } = require('../src/smart-erase.js');
 
 const box = (x, y, right, bottom, type = 'rect') => ({ type, color: '#f13c50', from: { x, y }, to: { x: right, y: bottom } });
 const AREA = { x: 0, y: 0, width: 1000, height: 800 };
@@ -79,18 +80,104 @@ test('a mark moves, and stays inside the area', () => {
   assert.deepEqual(moveShape({ type: 'pen', points: [{ x: 100, y: 100 }] }, 10, 0, AREA), { points: [{ x: 110, y: 100 }] });
 });
 
-test('a press with a drawing tool grabs a mark on its line or outline, but draws inside an empty box and over areas', () => {
-  const frame = box(100, 100, 400, 300);
-  const ring = box(500, 100, 700, 300, 'ellipse');
-  const arrow = box(50, 500, 300, 600, 'arrow');
-  const blur = box(600, 500, 800, 700, 'blur');
-  const shapes = [frame, ring, arrow, blur];
-  assert.equal(grabbableAt(shapes, { x: 105, y: 200 }), frame);
-  assert.equal(grabbableAt(shapes, { x: 250, y: 296 }), frame);
-  assert.equal(grabbableAt(shapes, { x: 250, y: 200 }), null);
-  assert.equal(grabbableAt(shapes, { x: 600, y: 104 }), ring);
-  assert.equal(grabbableAt(shapes, { x: 600, y: 200 }), null);
-  assert.equal(grabbableAt(shapes, { x: 175, y: 552 }), arrow);
-  assert.equal(grabbableAt(shapes, { x: 700, y: 600 }), null);
-  assert.equal(grabbableAt([{ type: 'number', from: { x: 40, y: 40 }, number: 1 }], { x: 45, y: 38 })?.type, 'number');
+// A press of a drawing tool finds a mark only on its painted line: half the line's thickness, and 4 points more.
+const found = (shape, x, y) => markAt([shape], { x, y }) === shape;
+for (const width of [2, 4, 7]) {
+  const room = width / 2 + 4;
+  test(`a line ${width} points thick is found on its paint and 4 points beyond it, and not further: every kind of mark`, () => {
+    const frame = { ...box(100, 100, 400, 300), width };
+    // Each side from outside and from inside.
+    for (const [x, y, dx, dy] of [[250, 100, 0, -1], [250, 100, 0, 1], [250, 300, 0, 1], [250, 300, 0, -1], [100, 200, -1, 0], [100, 200, 1, 0], [400, 200, 1, 0], [400, 200, -1, 0]]) {
+      assert.equal(found(frame, x + dx * (room - 0.2), y + dy * (room - 0.2)), true, `box, ${x},${y} ${dx},${dy}`);
+      assert.equal(found(frame, x + dx * (room + 0.2), y + dy * (room + 0.2)), false, `beyond the box's line, ${x},${y} ${dx},${dy}`);
+    }
+    assert.equal(found(frame, 250, 200), false, 'inside a box');
+
+    // A long ellipse too: near its pointed ends the distance is the real one.
+    const ring = { ...box(500, 100, 900, 180, 'ellipse'), width };
+    for (const [x, y, dx, dy] of [[500, 140, -1, 0], [500, 140, 1, 0], [900, 140, 1, 0], [700, 100, 0, -1], [700, 180, 0, -1], [700, 180, 0, 1]]) {
+      assert.equal(found(ring, x + dx * (room - 0.5), y + dy * (room - 0.5)), true, `ellipse, ${x},${y} ${dx},${dy}`);
+      assert.equal(found(ring, x + dx * (room + 0.5), y + dy * (room + 0.5)), false, `beyond the ellipse's line, ${x},${y} ${dx},${dy}`);
+    }
+    assert.equal(found(ring, 700, 140), false, 'inside an ellipse');
+
+    for (const type of ['line', 'arrow', 'darrow']) {
+      const line = { ...box(100, 400, 400, 400, type), width };
+      assert.equal(found(line, 250, 400 - room + 0.2), true, type);
+      assert.equal(found(line, 250, 400 + room - 0.2), true, type);
+      assert.equal(found(line, 250, 400 + room + 0.2), false, type);
+      assert.equal(found(line, 400 + room + 0.2, 400), false, `${type}, past its end`);
+    }
+
+    const pen = { type: 'pen', width, points: [{ x: 100, y: 500 }, { x: 200, y: 500 }, { x: 200, y: 600 }] };
+    assert.equal(found(pen, 150, 500 + room - 0.2), true);
+    assert.equal(found(pen, 200 + room - 0.2, 560), true);
+    assert.equal(found(pen, 150, 500 + room + 0.2), false);
+    assert.equal(found(pen, 130, 570), false, 'between the parts of a drawn line');
+  });
+}
+
+test('the head of an arrow is part of it; a line has none; an arrow with two heads has one at each end', () => {
+  const arrow = { ...box(100, 100, 300, 100, 'arrow'), width: 4 };
+  // The head is 18 long and 7.8 to each side at its back; with the margin a point 11 beside the line is still on it.
+  assert.equal(found(arrow, 284, 110.5), true);
+  assert.equal(found(arrow, 284, 113), false);
+  assert.equal(found(arrow, 116, 110.5), false, 'no head at its start');
+  assert.equal(found({ ...arrow, type: 'line' }, 284, 110.5), false);
+  assert.equal(found({ ...arrow, type: 'darrow' }, 116, 110.5), true);
+  assert.equal(found({ ...arrow, type: 'darrow' }, 284, 110.5), true);
+});
+
+test('a number is found on its circle and a text in its own box; areas are never found this way', () => {
+  const number = { type: 'number', from: { x: 40, y: 40 }, number: 1 };
+  assert.equal(found(number, 45, 38), true);
+  assert.equal(found(number, 40 + 18.8, 40), true);
+  assert.equal(found(number, 40 + 19.2, 40), false);
+  const text = { type: 'text', from: { x: 300, y: 100 }, text: 'שלום', width: 80, height: 26 };
+  assert.equal(found(text, 221, 113), true);
+  assert.equal(found(text, 219, 113), true);
+  assert.equal(found(text, 217, 113), false);
+  assert.equal(found(text, 303, 113), false);
+  for (const type of ['blur', 'highlight', 'erase']) assert.equal(found(box(0, 0, 100, 100, type), 0, 50), false, type);
+});
+
+test('of several marks under a press the smallest is found, and of equal ones the newest', () => {
+  const big = box(100, 100, 500, 500);
+  const small = box(100, 200, 200, 300);
+  assert.equal(markAt([small, big], { x: 100, y: 250 }), small);
+  assert.equal(markAt([big, small], { x: 100, y: 250 }), small);
+  assert.equal(markAt([big, small], { x: 100, y: 400 }), big);
+  const twin = box(100, 100, 500, 500);
+  assert.equal(markAt([big, twin], { x: 100, y: 400 }), twin);
+  assert.equal(markAt([big, small], { x: 300, y: 300 }), null);
+});
+
+test('areas: a highlighter and a blur are found anywhere inside, an erased place only when asked for', () => {
+  const highlight = box(100, 100, 300, 140, 'highlight');
+  const blur = box(250, 100, 500, 300, 'blur');
+  const erased = box(600, 100, 700, 200, 'erase');
+  const shapes = [highlight, blur, erased, box(0, 0, 900, 900)];
+  assert.equal(areaAt(shapes, { x: 150, y: 120 }), highlight);
+  assert.equal(areaAt(shapes, { x: 270, y: 120 }), highlight, 'the smaller of the two');
+  assert.equal(areaAt(shapes, { x: 400, y: 200 }), blur);
+  assert.equal(areaAt(shapes, { x: 99, y: 120 }), null, 'no margin around an area');
+  assert.equal(areaAt(shapes, { x: 650, y: 150 }), null);
+  assert.equal(areaAt(shapes, { x: 650, y: 150 }, { erase: true }), erased);
+  assert.equal(areaAt(shapes, { x: 800, y: 800 }, { erase: true }), null, 'a box is not an area');
+});
+
+test('a place erased with the brush is the stroke itself, also after it was moved or stretched', () => {
+  const { box: place, stroke } = strokeOf([{ x: 100, y: 100 }, { x: 300, y: 300 }], 20);
+  const brushed = { type: 'erase', from: { x: place.x, y: place.y }, to: { x: place.x + place.width, y: place.y + place.height }, stroke };
+  const on = (shape, x, y) => areaAt([shape], { x, y }, { erase: true }) === shape;
+  assert.equal(on(brushed, 200, 200), true);
+  assert.equal(on(brushed, 200, 212), true);
+  assert.equal(on(brushed, 290, 110), false, 'the empty corner of its box');
+  const moved = { ...brushed, ...moveShape(brushed, 100, 50, AREA) };
+  assert.equal(on(moved, 300, 250), true);
+  assert.equal(on(moved, 200, 200), false);
+  // Twice as wide: the stroke follows its box.
+  const wide = { ...brushed, ...resizeShape(brushed, 'e', { x: place.x + place.width * 2, y: 0 }) };
+  assert.equal(on(wide, place.x + place.width, 200), true);
+  assert.equal(on(wide, 200, 200), false);
 });

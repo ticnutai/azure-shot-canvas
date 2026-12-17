@@ -12,13 +12,13 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;cursor
 body[data-dragging="true"] #hint,body[data-near-hint="true"] #hint,body[data-editing="true"] #hint{opacity:0}
 body[data-hint="false"] #hint{display:none}
 
-/* Quick marks toolbar, shown under the chosen area. */
-#toolbar{position:fixed;top:0;left:0;display:flex;align-items:center;gap:8px;padding:6px;border-radius:12px;background:#101923f5;border:1px solid #39516d;box-shadow:0 12px 32px #000a;cursor:default;direction:rtl}
+/* Quick marks toolbar, shown under the chosen area. On a screen too narrow for all of it, it goes on in a second row. */
+#toolbar{position:fixed;top:0;left:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;max-width:calc(100vw - 12px);padding:6px;border-radius:12px;background:#101923f5;border:1px solid #39516d;box-shadow:0 12px 32px #000a;cursor:default;direction:rtl}
 #toolbar[hidden]{display:none}
 #toolbar .tools,#toolbar .colors,#toolbar .actions{display:flex;align-items:center;gap:3px}
 #toolbar .colors{padding:0 6px;border-inline:1px solid #2d4055}
 #toolbar button{height:32px;min-width:32px;border:1px solid transparent;border-radius:8px;background:transparent;color:#dce8f5;font:inherit;font-size:15px;cursor:pointer;padding:0 8px}
-#toolbar .actions button{font-size:12px;border-color:#2e435c;background:#172536}
+#toolbar .actions button{font-size:12px;border-color:#2e435c;background:#172536;white-space:nowrap}
 #toolbar button:hover:not(:disabled){background:#21344a;border-color:#3d5878}
 #toolbar button[aria-pressed="true"]{background:#4a3819;border-color:#c99124;color:#ffd36a}
 #toolbar button:disabled{opacity:.35;cursor:default}
@@ -40,6 +40,18 @@ body[data-hint="false"] #hint{display:none}
 #font-menu{position:absolute;inset-inline-start:0;display:grid;gap:2px;width:150px;max-height:280px;overflow-y:auto;padding:4px;border:1px solid #39516d;border-radius:10px;background:#101923f5;box-shadow:0 12px 32px #000a;z-index:2}
 #font-menu[hidden]{display:none}
 #font-menu button{width:100%;text-align:right}
+/* מחיקה חכמה: איך מסמנים (מלבן, מברשת, פריט), עובי המברשת, ורשימה של דרכי המילוי */
+#toolbar .erase-style{position:relative;display:flex;align-items:center;gap:6px;padding:0 6px;border-inline-end:1px solid #2d4055}
+#toolbar .erase-style[hidden],#toolbar .erase-sizes[hidden],#erase-method-menu[hidden]{display:none}
+#toolbar .erase-modes,#toolbar .erase-sizes{display:flex;align-items:center;gap:2px}
+#toolbar .erase-modes{padding:2px;border:1px solid #2e435c;border-radius:10px;background:#0b1420}
+#toolbar .erase-modes button{height:26px;min-width:0;padding:0 9px;border-radius:7px;font-size:12px}
+#toolbar .erase-sizes button{display:grid;place-items:center;min-width:28px;width:28px;padding:0}
+#toolbar .erase-sizes i{display:block;width:var(--d);height:var(--d);border-radius:50%;background:currentColor}
+#toolbar #erase-method-button{font-size:12px;white-space:nowrap}
+#erase-method-menu{position:absolute;inset-inline-end:0;display:grid;gap:2px;width:160px;padding:4px;border:1px solid #39516d;border-radius:10px;background:#101923f5;box-shadow:0 12px 32px #000a;z-index:2}
+#toolbar #erase-method-menu button{width:100%;text-align:right;font-size:13px}
+#toolbar #erase-method-menu button[aria-checked="true"]{background:#4a3819;border-color:#c99124;color:#ffd36a}
 #keys-panel{position:absolute;inset-inline-start:0;display:grid;gap:6px;width:290px;overflow-y:auto;padding:10px;border:1px solid #39516d;border-radius:12px;background:#101923f5;box-shadow:0 12px 32px #000a;color:#dce8f5;font-size:13px;z-index:2}
 #keys-panel[hidden]{display:none}
 .keys-head{display:flex;align-items:center;justify-content:space-between}

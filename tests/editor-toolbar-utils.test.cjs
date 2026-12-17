@@ -31,6 +31,14 @@ test('3 · stored order with duplicates and unknown tools is repaired: each tool
   assert.deepEqual(prefs.hidden, ['blur'], 'the selection tool can never be hidden, and nothing hidden twice');
 });
 
+test('3b · the erasing brush, once a tool of its own, is part of the one eraser: settings kept from then still work', () => {
+  const prefs = bar.normalize({ order: ['erase-brush', 'crop', 'erase', 'select'], hidden: ['erase-brush'], current: { erase: 'erase-brush' } });
+  assert.deepEqual(prefs.order.filter((tool) => ['crop', 'erase', 'select', 'erase-brush'].includes(tool)), ['crop', 'erase', 'select']);
+  assert.deepEqual(prefs.hidden, []);
+  assert.notEqual(prefs.current.erase, 'erase-brush');
+  assert.deepEqual(bar.slots({ grouped: true }).find((slot) => slot.tool === 'erase'), { kind: 'tool', tool: 'erase' });
+});
+
 test('4 · bad stored values fall back to the defaults', () => {
   const prefs = bar.normalize({ position: 'middle', columns: 7, iconStyle: 'neon', iconColor: 'rainbow', customColor: 'red', size: 'huge', grouped: 'yes', labels: 1 });
   assert.equal(prefs.position, 'left');

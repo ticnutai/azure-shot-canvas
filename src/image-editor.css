@@ -19,6 +19,22 @@ html[data-editor-open="true"] { overflow: hidden; }
 .editor-properties { grid-area: props; }
 .editor-erase-options { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .editor-erase-options select { width: 100%; }
+/* מחיקה חכמה: שלוש דרכים לסמן מה להעלים */
+.erase-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 10px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+.erase-modes button { display: grid; justify-items: center; gap: 4px; padding: 7px 2px 6px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.erase-modes button span { font-size: 17px; line-height: 1; }
+.erase-modes button small { font-size: 11px; }
+.erase-modes button:hover { color: var(--text); background: var(--panel); }
+.erase-modes button[aria-pressed="true"] { border-color: var(--gold); background: var(--panel); color: var(--gold); }
+.erase-modes button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.editor-erase-options .erase-size { display: grid; gap: 6px; margin-bottom: 10px; color: var(--muted); font-size: 11px; }
+.editor-erase-options .erase-size[hidden] { display: none; }
+/* מעל התמונה, על המסך בלבד: מה כבר נמחק, ומה יימחק בלחיצה */
+.erase-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; direction: ltr; }
+.erase-box { position: absolute; box-sizing: border-box; border-radius: 4px; }
+.erase-box.done { border: 1px dashed #ff2d7a73; }
+.erase-box.aim { border: 2px dashed #ff2d7a; background: #ff2d7a1f; box-shadow: 0 0 0 1px #ffffffb3; }
+.erase-note { position: absolute; transform: translate(-50%, -150%); padding: 5px 11px; border-radius: 999px; background: #101923f2; color: #fff; font: 12px/1.5 "Segoe UI", Arial, sans-serif; direction: rtl; white-space: nowrap; box-shadow: 0 6px 18px #0006; }
 .editor-erase-options input[type="color"] { width: 40px; height: 26px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: transparent; cursor: pointer; }
 .editor-ai-row { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted, #687183); }
 .editor-ai-row button { align-self: stretch; }
@@ -129,6 +145,7 @@ html[data-editor-open="true"] { overflow: hidden; }
 .editor-beautify-style { height: 36px; max-width: 112px; padding: 0 8px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 12px; }
 .editor-properties label.editor-bold-line { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; }
 .editor-properties label.editor-bold-line input { width: 16px; height: 16px; margin: 0; flex: none; }
+.editor-properties label.editor-bold-line input[type="color"] { width: 40px; height: 26px; }
 
 /* השוואה בין שתי תמונות */
 .compare-menu-wrap{position:relative;display:inline-block}
@@ -174,6 +191,12 @@ html[data-editor-open="true"] { overflow: hidden; }
 .editor-float-bar button:not(.float-swatch){min-width:30px;height:30px;border:0;border-radius:9px;background:transparent;color:var(--text);font:inherit;font-size:16px;cursor:pointer}
 .editor-float-bar button:not(.float-swatch):hover{background:var(--panel-2)}
 .editor-float-bar .float-delete:hover{background:color-mix(in srgb,#f13c50 18%,transparent)}
+/* מקום שנמחק: רק איך למלא אותו, והחזרת מה שהיה בו */
+.editor-float-bar .float-erase,.editor-float-bar .float-restore{display:none}
+.editor-float-bar[data-kind="erase"]>:not(.float-erase):not(.float-restore){display:none}
+.editor-float-bar[data-kind="erase"] .float-erase{display:flex;align-items:center;gap:7px;padding-inline-start:4px;color:var(--muted);font-size:12px}
+.editor-float-bar .float-erase select{height:30px;padding:0 8px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text);font:inherit;font-size:12px}
+.editor-float-bar[data-kind="erase"] .float-restore{display:block;padding:0 10px;font-size:12px;white-space:nowrap}
 
 /* מעבר בין צילומים בתוך העורך: רצועה, רשימה או רשת, חצים בצידי התמונה ונגן לסרטון */
 .editor-center{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}

@@ -149,7 +149,6 @@ test.describe.serial('the tools\' keys on the frozen screen', () => {
     await drag(320, 450, 620, 450);
     expect((await active())[0]).toBe('darrow');
     await press('KeyH');
-    // (away from the circle's outline: a press there grabs the circle)
     await drag(450, 260, 600, 290);
     expect((await active())[0]).toBe('highlight');
     await escape();
@@ -200,8 +199,15 @@ test.describe.serial('the tools\' keys on the frozen screen', () => {
     await stroke([...shaft, ...head]);
     await expect.poll(() => overlay.evaluate(() => document.documentElement.dataset.lastSmartShape)).toBe('arrow');
     expect(await overlay.evaluate(() => document.documentElement.dataset.activeShape)).toBe('arrow');
-    // סוף הקו: חץ לשינוי האורך לאורך הקו – לא יד
-    await overlay.evaluate(() => window.dispatchEvent(new PointerEvent('pointermove', { clientX: 520, clientY: 250, buttons: 0, bubbles: true, pointerId: 1 })));
+    // מיד אחרי הציור אין לחץ ידיות: הלחיצה הבאה מציירת, גם ליד הקצה שלו
+    const hover = (x, y) => overlay.evaluate(([a, b]) => window.dispatchEvent(new PointerEvent('pointermove', { clientX: a, clientY: b, buttons: 0, bubbles: true, pointerId: 1 })), [x, y]);
+    await hover(520, 250);
+    await expect.poll(() => overlay.evaluate(() => document.documentElement.dataset.pointerCursor)).toBe('crosshair');
+    expect(await overlay.evaluate(() => document.documentElement.dataset.activeHandles)).toBe('false');
+    // לחיצה קצרה על הקו בוחרת אותו, ואז בסוף הקו: חץ לשינוי האורך לאורך הקו – לא יד
+    await stroke([[370, 250], [370, 250]]);
+    expect(await overlay.evaluate(() => [document.documentElement.dataset.activeShape, document.documentElement.dataset.activeHandles])).toEqual(['arrow', 'true']);
+    await hover(520, 250);
     await expect.poll(() => overlay.evaluate(() => document.documentElement.dataset.pointerCursor)).toBe('ew-resize');
     // וי (✓) הופך לסימן וי נקי
     const tick = [...Array.from({ length: 8 }, (_, i) => [620 + i * 5, 330 + i * 6]), ...Array.from({ length: 16 }, (_, i) => [660 + i * 7, 372 - i * 8])];
@@ -256,6 +262,7 @@ test.describe.serial('the tools\' keys on the frozen screen', () => {
     await open();
     await overlay.locator('[data-command="tool-keys"]').evaluate((button) => button.click());
     await overlay.locator('[data-command="keys-reset"]').evaluate((button) => button.click());
+    await overlay.locator('#keys-panel').evaluate((panel) => { panel.scrollTop = 0; }); // (it opens where it was left)
     const orderNow = () => overlay.evaluate(() => document.documentElement.dataset.toolsOrder.split(','));
     const usual = await orderNow();
     expect(usual.slice(0, 2)).toEqual(['move', 'arrow']);

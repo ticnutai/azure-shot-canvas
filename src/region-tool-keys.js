@@ -10,7 +10,8 @@
     { tool: 'text', label: 'טקסט', title: 'טקסט', key: 'KeyT' },
     { tool: 'blur', label: 'טשטוש', title: 'טשטוש מידע', key: 'KeyB' },
     { tool: 'number', label: 'מספור', title: 'מספור שלבים', key: 'KeyN' },
-    { tool: 'erase', label: 'מחיקה', title: 'מחיקה חכמה', key: 'KeyE' },
+    // Its key once more goes on to the next way of pointing: a box, a brush, a click on an item.
+    { tool: 'erase', label: 'מחיקה', title: 'מחיקה חכמה: מלבן, מברשת או לחיצה על פריט', key: 'KeyE' },
     // More marks, added to the toolbar from the "+" panel (they work by their key even when not on the toolbar).
     { tool: 'line', label: 'קו', title: 'קו ישר', key: 'KeyL', extra: true },
     { tool: 'darrow', label: 'חץ כפול', title: 'חץ לשני הכיוונים', key: 'KeyD', extra: true },

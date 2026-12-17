@@ -39,12 +39,102 @@
   };
 
   const selectTool = (tool) => {
+    if (tool === 'erase') engine?.setEraseMode(eraseChoice.mode, eraseChoice.brush);
     engine?.setTool(tool);
     $$('[data-editor-tool]').forEach((button) => button.classList.toggle('active', button.dataset.editorTool === tool));
     shell.dispatchEvent(new CustomEvent('aurum:editor-tool', { detail: tool }));
-    const eraseOptions = $('#editor-erase-options');
-    if (eraseOptions) eraseOptions.hidden = !['erase', 'erase-brush'].includes(tool);
+    if (tool === 'erase') eraseHint();
+    syncErase();
   };
+
+  // ---- Smart erase: one tool, three ways to point at what should go, and how to fill the place -----------------------
+  // The way to point and the way to fill are remembered. A change also applies to the erased place that is chosen, or to the
+  // one just made — so a filling that does not look right is replaced without erasing again.
+  const ERASE_SAVED = 'aurum-editor-erase';
+  const eraseMethods = window.AurumSmartErase?.METHODS || [];
+  const eraseModes = window.AurumSmartErase?.MODES || [];
+  const eraseChoice = (() => {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(ERASE_SAVED) || '{}') || {}; } catch {}
+    return {
+      mode: eraseModes.some(({ id }) => id === saved.mode) ? saved.mode : 'rect',
+      method: eraseMethods.some(({ id }) => id === saved.method) ? saved.method : 'auto',
+      brush: Number(saved.brush) >= 8 && Number(saved.brush) <= 160 ? Number(saved.brush) : 24,
+      own: false, color: '#ffffff'
+    };
+  })();
+  const keepErase = () => { try { localStorage.setItem(ERASE_SAVED, JSON.stringify({ mode: eraseChoice.mode, method: eraseChoice.method, brush: eraseChoice.brush })); } catch {} };
+  const toRgba = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).concat(255);
+  const toHex = (color) => `#${color.slice(0, 3).map((value) => Number(value).toString(16).padStart(2, '0')).join('')}`;
+  const eraseNote = (text) => { $('#editor-erase-result').textContent = text; };
+  const eraseHint = () => eraseNote(`${eraseModes.find(({ id }) => id === eraseChoice.mode)?.title || ''}.`);
+  const eraseFilled = ({ method, hex, own = false }) => (own ? `המקום מולא בצבע שבחרת (\u200e${hex}\u200e).` : method === 'ai' ? 'המקום מולא בבינה מלאכותית.' : `המקום מולא ב${window.AurumSmartErase?.METHOD_NAMES?.[method] || 'רקע'}${method === 'solid' ? ` (\u200e${hex}\u200e)` : ''}.`);
+  // The chosen erased place (null when none is).
+  let chosenErase = null;
+  function syncErase() {
+    const panel = $('#editor-erase-options');
+    const active = engine?.stats().tool === 'erase';
+    panel.hidden = !active && !chosenErase;
+    panel.dataset.chosen = String(Boolean(chosenErase));
+    $$('#editor-erase-options [data-erase-mode]').forEach((button) => button.setAttribute('aria-pressed', String(active && button.dataset.eraseMode === eraseChoice.mode)));
+    $('#editor-erase-size-row').hidden = !active || eraseChoice.mode !== 'brush';
+    $('#editor-erase-size').value = String(eraseChoice.brush);
+    $('#editor-erase-size-output').textContent = String(eraseChoice.brush);
+    // What is shown is the chosen place's own way of filling; with none chosen, the one for the next erasing.
+    const shown = chosenErase ? { method: chosenErase.method, own: Boolean(chosenErase.color), color: chosenErase.color ? toHex(chosenErase.color) : chosenErase.done?.hex?.toLowerCase() } : eraseChoice;
+    $('#editor-erase-method').value = shown.own ? 'solid' : shown.method;
+    $('#editor-erase-own').checked = shown.own;
+    if (/^#[0-9a-f]{6}$/.test(shown.color || '')) $('#editor-erase-color').value = shown.color;
+    if (chosenErase?.done) eraseNote(`כאן נמחק משהו. ${eraseFilled({ ...chosenErase.done, own: Boolean(chosenErase.color) })} אפשר לבחור מילוי אחר, להזיז או למתוח.`);
+    shell.dataset.eraseMode = eraseChoice.mode;
+  }
+  const eraseOptions = () => ({ method: eraseChoice.own ? 'solid' : eraseChoice.method, color: eraseChoice.own ? toRgba(eraseChoice.color) : null });
+  function applyErase(patch) {
+    Object.assign(eraseChoice, patch);
+    keepErase();
+    if (!chosenErase) syncErase();
+    if (engine?.currentErase()) engine.setErase(eraseOptions());
+  }
+  function chooseEraseMode(mode) {
+    eraseChoice.mode = mode;
+    keepErase();
+    selectTool('erase');
+  }
+  // The eraser again (its button, or E): the next way to point. Its name shows on the picture for a moment, also when the
+  // side panel is folded.
+  function nextEraseMode() {
+    const next = eraseModes[(eraseModes.findIndex(({ id }) => id === eraseChoice.mode) + 1) % eraseModes.length];
+    chooseEraseMode(next.id);
+    engine.announce(`מחיקה חכמה: ${next.label}`);
+  }
+  $$('#editor-erase-options [data-erase-mode]').forEach((button) => {
+    button.title = eraseModes.find(({ id }) => id === button.dataset.eraseMode)?.title || '';
+    button.addEventListener('click', () => chooseEraseMode(button.dataset.eraseMode));
+  });
+  $('#editor-erase-size').addEventListener('input', (event) => {
+    eraseChoice.brush = Number(event.target.value);
+    $('#editor-erase-size-output').textContent = String(eraseChoice.brush);
+    keepErase();
+    engine?.setEraseMode(eraseChoice.mode, eraseChoice.brush);
+  });
+  // Chosen with the mouse, the list lets go of the keyboard: the arrow keys go back to the picture.
+  let erasePicked = false;
+  $('#editor-erase-method').addEventListener('pointerdown', () => { erasePicked = true; });
+  $('#editor-erase-method').addEventListener('change', (event) => {
+    applyErase({ method: event.target.value, own: false });
+    if (erasePicked) event.target.blur();
+    erasePicked = false;
+  });
+  $('#editor-erase-own').addEventListener('change', (event) => applyErase({ own: event.target.checked, color: $('#editor-erase-color').value }));
+  // A colour is dragged through many shades: the place is filled when the choice rests.
+  let eraseColorTimer = 0;
+  $('#editor-erase-color').addEventListener('input', (event) => {
+    eraseChoice.color = event.target.value;
+    if (!$('#editor-erase-own').checked) return;
+    eraseChoice.own = true;
+    clearTimeout(eraseColorTimer);
+    eraseColorTimer = setTimeout(() => applyErase({}), 200);
+  });
 
   // The picture fits the whole work area, less only the area's own padding.
   const fitSpace = () => {
@@ -75,6 +165,8 @@
   async function refreshAi() {
     if (!window.AurumAiErase) { const row = $('#editor-ai-row'); if (row) row.hidden = true; return; }
     try { Object.assign(aiState, await window.AurumAiErase.status()); } catch {}
+    // Remembered from before, but its model is no longer on this computer: the program chooses how to fill.
+    if (!aiState.ready && eraseChoice.method === 'ai') { eraseChoice.method = 'auto'; syncErase(); }
     setAiStatus();
   }
   $('#editor-ai-download')?.addEventListener('click', async () => {
@@ -93,18 +185,29 @@
   });
   refreshAi();
 
+  // The save being written now (null when none is), and the picture being loaded into the editor.
+  let saving = null;
+  let loading = null;
+  // An engine is let go only when nothing uses it: a picture still loading draws onto its canvas, and a save still reads it.
+  const release = (old) => {
+    const busy = [loading, saving].filter(Boolean);
+    if (busy.length) Promise.allSettled(busy).then(() => old?.dispose()); else old?.dispose();
+  };
+  // Changes that are not saved, with those still being worked on (a place that is being filled).
+  const unsaved = () => Boolean(engine) && (dirty || engine.erasing > 0);
+
   const createEngine = () => {
-    engine?.dispose();
+    release(engine);
+    chosenErase = null;
     const canvas = document.createElement('canvas');
     canvas.id = 'editor-canvas';
     $('#editor-canvas-wrap').replaceChildren(canvas);
-    engine = new window.AurumImageEditorEngine(canvas, {
+    // What an engine that was already replaced still has to say is not for this page any more.
+    let made = null;
+    const live = (hooks) => Object.fromEntries(Object.entries(hooks).map(([name, hook]) => [name, name.startsWith('on') ? (...args) => (engine === made ? hook(...args) : undefined) : hook]));
+    made = new window.AurumImageEditorEngine(canvas, live({
       // Smart erase: how to fill (and the user's own colour, when chosen); what was done is shown under the choice.
-      getEraseOptions: () => {
-        const own = $('#editor-erase-own')?.checked;
-        const hex = $('#editor-erase-color')?.value || '#ffffff';
-        return { method: own ? 'solid' : ($('#editor-erase-method')?.value || 'auto'), color: own ? [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).concat(255) : null, aiReady: aiState.ready };
-      },
+      getEraseOptions: () => ({ ...eraseOptions(), aiReady: aiState.ready }),
       // Artificial intelligence: only once its model is on this computer.
       aiInpaint: window.AurumAiErase ? async (image, mask) => {
         if (!aiState.ready) throw new Error('צריך קודם להוריד את מודל הבינה המלאכותית (הכפתור בלוח המחיקה)');
@@ -112,17 +215,17 @@
         try { return await window.AurumAiErase.inpaint(image, mask); } finally { setAiStatus(); }
       } : null,
       onEraseError: (error) => {
-        const note = $('#editor-erase-result');
-        if (note) note.textContent = `המחיקה לא בוצעה: ${error.message}`;
+        eraseNote(`המחיקה לא בוצעה: ${error.message}`);
         shell.dataset.lastErase = 'error';
       },
+      onEraseMiss: () => {
+        eraseNote('לא נמצא במקום הזה פריט שבולט מהרקע. אפשר לסמן אותו במלבן או במברשת.');
+        shell.dataset.lastErase = 'none';
+      },
       onErase: (result) => {
-        const names = window.AurumSmartErase?.METHOD_NAMES || {};
-        const text = result.method === 'ai' ? 'נמחק. המקום מולא בבינה מלאכותית.' : `נמחק. המקום מולא ב${names[result.method] || 'רקע'}${result.method === 'solid' ? ` (${result.hex})` : ''}.`;
-        const note = $('#editor-erase-result');
-        if (note) note.textContent = text;
+        eraseNote(`נמחק. ${eraseFilled(result)} לא מתאים? אפשר לבחור כאן מילוי אחר.`);
         shell.dataset.lastErase = result.method;
-        if (result.method === 'solid' && !$('#editor-erase-own')?.checked) $('#editor-erase-color').value = result.hex.toLowerCase();
+        if (result.method === 'solid' && !eraseChoice.own && !chosenErase) $('#editor-erase-color').value = result.hex.toLowerCase();
       },
       onHistory: ({ canUndo, canRedo }) => { $('#editor-undo').disabled = !canUndo; $('#editor-redo').disabled = !canRedo; setDirty(true); },
       onZoom: (zoom) => {
@@ -132,7 +235,9 @@
         shell.dataset.editorZoom = String(percent);
       },
       onSelection: (selection) => {
-        if (!selection) return;
+        const erase = selection?.erase || null;
+        if (erase || chosenErase) { chosenErase = erase; syncErase(); }
+        if (!selection || erase) return;
         if (selection.stroke && /^#[0-9a-f]{6}$/i.test(selection.stroke)) $('#editor-stroke').value = selection.stroke;
         $('#editor-width').value = selection.strokeWidth || 6;
         $('#editor-width-output').textContent = String(Math.round(selection.strokeWidth || 6));
@@ -144,15 +249,14 @@
         if (selection.text !== undefined) $('#editor-text').value = selection.text;
       },
       onRequestImage: () => $('#editor-overlay-file').click()
-    });
+    }));
+    engine = made;
     engine.setStyle({ fontFamily: textChoice.font, fontWeight: textChoice.bold ? 'bold' : 'normal' });
     engine.setViewportSize(...fitSpace());
     // The bar that floats next to the chosen item (colours, thickness, duplicate, delete).
     window.aurumEditorFloat?.attach(engine);
   };
 
-  // The picture being loaded into the editor (null when none is).
-  let loading = null;
   async function openEditor(filePath, requestedMode = 'quick') {
     const payload = await api.loadEditorImage(filePath);
     shell.classList.remove('hidden');
@@ -189,7 +293,7 @@
     setDirty(false);
     $('#editor-save-state').textContent = 'סרטון';
     $('#editor-file-name').textContent = name;
-    if (loading) loading.catch(() => {}).finally(() => leaving?.dispose()); else leaving?.dispose();
+    release(leaving);
   }
 
   // Every picture opens filling the whole work area: a zoom set by hand on an earlier picture is forgotten, and the
@@ -204,23 +308,33 @@
   }
 
   async function save(modeToSave = 'overwrite') {
-    if (!engine || !sourcePath) return;
+    if (!engine || !sourcePath || saving) return;
+    // The picture that is saved is this one, also if another is opened, or the editor closed, before it is written.
+    const own = engine;
+    const from = sourcePath;
     $('#editor-save-state').textContent = 'שומר…';
+    saving = (async () => {
+      // A place that is still being filled is part of the picture that is saved.
+      await own.settled();
+      return api.saveEditorImage({ sourcePath: from, mode: modeToSave === 'copy' ? 'copy' : 'overwrite', dataUrl: own.exportDataUrl(), project: own.serializeProject(from) });
+    })();
     let result;
     try {
-      result = await api.saveEditorImage({ sourcePath, mode: modeToSave === 'copy' ? 'copy' : 'overwrite', dataUrl: engine.exportDataUrl(), project: engine.serializeProject(sourcePath) });
+      result = await saving;
     } catch (error) {
-      $('#editor-save-state').textContent = `השמירה נכשלה: ${error?.message || 'שגיאה לא ידועה'}`;
+      if (engine === own) $('#editor-save-state').textContent = `השמירה נכשלה: ${error?.message || 'שגיאה לא ידועה'}`;
       return;
+    } finally { saving = null; }
+    if (engine === own) {
+      sourcePath = result.path;
+      $('#editor-file-name').textContent = result.name;
+      setDirty(false);
     }
-    sourcePath = result.path;
-    $('#editor-file-name').textContent = result.name;
-    setDirty(false);
     window.dispatchEvent(new CustomEvent('aurum:library-changed'));
   }
 
   function closeEditor(force = false) {
-    if (dirty && !force && !confirm('יש שינויים שטרם נשמרו. לסגור את העורך?')) return;
+    if (unsaved() && !force && !confirm('יש שינויים שטרם נשמרו. לסגור את העורך?')) return;
     shell.classList.add('hidden');
     window.aurumEditorFloat?.hide();
     shell.dataset.editorReady = 'false';
@@ -237,7 +351,7 @@
     const closing = engine;
     engine = null; sourcePath = null;
     dirty = false;
-    if (loading) loading.catch(() => {}).finally(() => closing?.dispose()); else closing?.dispose();
+    release(closing);
     shell.dispatchEvent(new CustomEvent('aurum:editor-closed'));
   }
 
@@ -268,7 +382,7 @@
     workspace.addEventListener('pointercancel', endPan, true);
   }
 
-  window.aurumEditor = { open: openEditor, close: closeEditor, currentName: () => $('#editor-file-name').textContent, currentPath: () => sourcePath, leavePicture, isDirty: () => Boolean(engine) && dirty, hasSelection: () => Boolean(engine?.hasSelection()), isEditingText: () => Boolean(engine?.isEditingText()), isOpen: () => !shell.classList.contains('hidden'), stats: () => engine?.stats(), objects: () => engine?.annotationsJson() || [], exportDataUrl: () => engine?.exportDataUrl(),
+  window.aurumEditor = { open: openEditor, close: closeEditor, currentName: () => $('#editor-file-name').textContent, currentPath: () => sourcePath, leavePicture, isDirty: unsaved, hasSelection: () => Boolean(engine?.hasSelection()), isEditingText: () => Boolean(engine?.isEditingText()), isOpen: () => !shell.classList.contains('hidden'), stats: () => engine?.stats(), objects: () => engine?.annotationsJson() || [], exportDataUrl: () => engine?.exportDataUrl(),
     // Where a point of the picture is on the page (for checks that press the mouse on the picture).
     sceneToClient: (x, y) => {
       const box = engine.canvas.upperCanvasEl.getBoundingClientRect();
@@ -276,13 +390,13 @@
       const ratio = box.width / engine.canvas.getWidth();
       return { x: box.left + (x * view[0] + view[4]) * ratio, y: box.top + (y * view[3] + view[5]) * ratio };
     } };
-  $$('[data-editor-tool]').forEach((button) => button.addEventListener('click', () => selectTool(button.dataset.editorTool)));
+  $$('[data-editor-tool]').forEach((button) => button.addEventListener('click', () => (button.dataset.editorTool === 'erase' && engine?.stats().tool === 'erase' ? nextEraseMode() : selectTool(button.dataset.editorTool))));
   $$('[data-editor-mode]').forEach((button) => button.addEventListener('click', () => setMode(button.dataset.editorMode)));
   $('#editor-close').addEventListener('click', () => closeEditor());
   document.querySelector('.sidebar')?.addEventListener('click', (event) => {
     const navigation = event.target.closest('.nav-item[data-page]');
     if (!navigation || shell.classList.contains('hidden') || navigation.dataset.action === 'edit') return;
-    if (dirty && !confirm('יש שינויים שטרם נשמרו. לעבור למסך אחר?')) {
+    if (unsaved() && !confirm('יש שינויים שטרם נשמרו. לעבור למסך אחר?')) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -297,7 +411,9 @@
     const button = $('#editor-beautify');
     button.disabled = true;
     try {
-      const result = await window.aurumImageFinish.beautify(engine.exportDataUrl(), $('#editor-beautify-style').value);
+      const own = engine;
+      await own.settled();
+      const result = await window.aurumImageFinish.beautify(own.exportDataUrl(), $('#editor-beautify-style').value);
       const saved = await api.saveScreenshot(result.bytes);
       shell.dataset.beautifiedPath = saved.path;
       $('#editor-save-state').textContent = `נשמרה תמונה מעוצבת חדשה (${result.width}×${result.height})`;
@@ -360,7 +476,7 @@
   $('#editor-bold').addEventListener('change', (event) => { textChoice.bold = event.target.checked; textFonts.save(TEXT_CHOICE, textChoice); engine?.setStyle({ fontWeight: textChoice.bold ? 'bold' : 'normal' }); });
   const addImageFile = (file) => { const reader = new FileReader(); reader.onload = () => engine?.addOverlay(reader.result); reader.readAsDataURL(file); };
   $('#editor-overlay-file').addEventListener('change', (event) => { const file = event.target.files[0]; if (!file) return; addImageFile(file); event.target.value = ''; });
-  const copyToClipboard = async () => { await api.copyEditorImage(engine.exportDataUrl()); $('#editor-save-state').textContent = 'התמונה הועתקה ללוח'; };
+  const copyToClipboard = async () => { const own = engine; await own.settled(); await api.copyEditorImage(own.exportDataUrl()); $('#editor-save-state').textContent = 'התמונה הועתקה ללוח'; };
   // Ctrl+V: an image on the system clipboard becomes a layer; otherwise paste the last copied shapes.
   document.addEventListener('paste', (event) => {
     if (!engine || shell.classList.contains('hidden') || /input|textarea/i.test(event.target.tagName) || engine.isEditingText()) return;
@@ -400,6 +516,9 @@
     if (event.key === 'Delete' || event.key === 'Backspace') engine.deleteSelected();
     if (event.key === 'Escape') selectTool('select');
     const shortcuts = { KeyV: 'select', KeyA: 'arrow', KeyL: 'line', KeyR: 'rect', KeyO: 'ellipse', KeyP: 'polygon', KeyD: 'pen', KeyH: 'highlighter', KeyT: 'text', KeyN: 'counter', KeyB: 'blur', KeyE: 'erase', KeyC: 'crop', KeyS: 'spotlight' };
+    // E again: from the box to the brush, to pressing on an item, and back (a key that is held down does not run through them).
+    if (event.code === 'KeyE' && event.repeat) return;
+    if (event.code === 'KeyE' && engine.stats().tool === 'erase') return nextEraseMode();
     if (shortcuts[event.code]) selectTool(shortcuts[event.code]);
   });
 })();
